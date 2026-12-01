@@ -221,7 +221,6 @@
 .fl button { touch-action: manipulation; }
 .fl button.mini { padding: 2px 8px !important; font-size: 11px !important; margin-right: 4px; }
 .fl-tog { display: none; padding: 5px 8px !important; }
-.fl-rotate { display: none; }
 
 @media (max-width: 900px), (max-height: 560px) {
   .fl { font-size: 12px; }
@@ -271,13 +270,21 @@
   .fl-panel h3 { margin: 10px 0 6px; }
 }
 
-/* 세로 휴대폰: 가로로 돌리라는 안내 (게임 중에만) */
+/* ── 세로 화면 (휴대폰 세로) ── */
 @media (orientation: portrait) and (max-width: 700px) {
-  .fl.fl-started:not(.rotate-open) .fl-rotate {
-    display: flex; position: absolute; inset: 0; z-index: 20; flex-direction: column; align-items: center; justify-content: center;
-    gap: 10px; background: rgba(4, 8, 20, .92); text-align: center; padding: 24px;
-  }
-  .fl-rotate div { font-size: 54px; }
-  .fl-rotate p { font-size: 16px; margin: 0; }
-  .fl-cmds { grid-template-columns: 1fr 1fr; }
+  .fl-top { flex-wrap: wrap; justify-content: space-between; }
+  .fl-nation { flex: 1 1 100%; }
+  .fl-speed { margin-left: 0; }
+  .fl-side { top: 84px; width: calc(100% - 12px); max-height: 45%; }
+  .fl.log-open .fl-log { top: 84px; width: calc(100% - 12px); }
+  .fl-proposals { top: 84px; left: 6px; right: 6px; width: auto; }
+  .fl-banner, .fl-spectate { top: 84px; }
+  .fl-bottom { flex-direction: column; align-items: stretch; gap: 5px; overflow: visible; }
+  .fl-prod { width: 100%; }
+  .fl-unit { flex: 1; justify-content: center; }
+  .fl-sel { width: 100%; }
+  .fl-cmds button { flex: 1 0 30%; }
+  .fl-tip { max-width: calc(100% - 24px); }
+  .fl-econ-pop { width: calc(100vw - 40px); }
+  .fl-help .fl-panel td:first-child { white-space: normal; }
 }

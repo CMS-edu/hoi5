@@ -5,7 +5,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { feature } from 'topojson-client';
 
 // 반드시 src/games/frontline/map/geo.ts 의 값과 같아야 한다.
-const W = 420, H = 780;
+// K=1: 게임 계산용 격자, K=3: 화면 표시용 고해상도 해안선
+const K = Number(process.env.MASK_K ?? 1);
+const W = 420 * K, H = 780 * K;
 const LON0 = 124.0, LON1 = 131.0, LAT0 = 33.0, LAT1 = 43.1;
 
 const topo = JSON.parse(readFileSync('node_modules/world-atlas/countries-10m.json', 'utf8'));
@@ -74,8 +76,9 @@ for (let i = 0; i < grid.length; ) {
 const b64 = Buffer.from(out).toString('base64');
 const counts = [0, 0, 0];
 for (const v of grid) counts[v]++;
-writeFileSync('src/games/frontline/map/korea-mask.ts',
-  `// 자동 생성 파일 — scripts/build-korea-mask.mjs\n// 원본: Natural Earth 1:10m (public domain), via world-atlas\n` +
+const file = K === 1 ? 'src/games/frontline/map/korea-mask.ts' : `src/games/frontline/map/korea-mask-x${K}.ts`;
+writeFileSync(file,
+  `// 자동 생성 파일 — scripts/build-korea-mask.mjs${K === 1 ? '' : ` (MASK_K=${K}, 화면 표시용)`}\n// 원본: Natural Earth 1:10m (public domain), via world-atlas\n` +
   `export const MASK_W = ${W};\nexport const MASK_H = ${H};\n` +
   `export const MASK_RLE_B64 =\n  '${b64.match(/.{1,100}/g).join("' +\n  '")}';\n`);
 console.log({ W, H, sea: counts[0], korea: counts[1], foreign: counts[2], bytes: b64.length });

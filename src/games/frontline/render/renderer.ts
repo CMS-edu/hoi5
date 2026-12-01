@@ -1,7 +1,8 @@
 // Canvas2D 렌더러: 영토(픽셀 단위) + 병사 + 사격 효과 + 라벨.
-import { HILL_ELEV, Kind, MOUNTAIN_ELEV } from '../map/mapgen';
 import { STATS, UnitType } from '../sim/constants';
 import type { Division, World } from '../sim/world';
+import { K, getHiMap, type HiMap } from './terrain';
+import { boatSprite, unitSprite } from './sprites';
 
 export interface Camera { x: number; y: number; zoom: number; }
 
@@ -13,91 +14,141 @@ export interface DrawState {
   moveMarker: { x: number; y: number; t: number } | null;
 }
 
+const BS = 4; // 다시 그리기 블록 크기 (계산 격자 타일)
+/** 병종별 그림 반지름 (타일) */
+const UNIT_R = [0.8, 1.05, 0.95];
+const UNIT_ICON = ['●', '■', '▲'];
+
 export class Renderer {
   ctx: CanvasRenderingContext2D;
   cam: Camera = { x: 0, y: 0, zoom: 1 };
-  private terr: HTMLCanvasElement;
-  private tctx: CanvasRenderingContext2D;
+  private hi: HiMap;
+  /** 영토 색 레이어 (고해상도, 반투명) */
+  private ov: HTMLCanvasElement;
+  private octx: CanvasRenderingContext2D;
   private img: ImageData;
-  private base: Uint8ClampedArray;
+  private hiOwner: Int8Array;
+  private blocks: Uint8Array;
+  private blockList: number[] = [];
+  private bw: number;
+  private full = true;
   private dpr = 1;
-  private terrDirty = true;
   w = 0;
   h = 0;
 
   constructor(private world: World, public canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
-    const { W, H } = world;
-    this.terr = document.createElement('canvas');
-    this.terr.width = W;
-    this.terr.height = H;
-    this.tctx = this.terr.getContext('2d')!;
-    this.img = this.tctx.createImageData(W, H);
-    this.base = new Uint8ClampedArray(W * H * 3);
-    this.computeBase();
+    this.hi = getHiMap(world.map);
+    this.ov = document.createElement('canvas');
+    this.ov.width = this.hi.W;
+    this.ov.height = this.hi.H;
+    this.octx = this.ov.getContext('2d')!;
+    this.img = this.octx.createImageData(this.hi.W, this.hi.H);
+    this.hiOwner = new Int8Array(this.hi.W * this.hi.H).fill(-1);
+    this.bw = Math.ceil(world.W / BS);
+    this.blocks = new Uint8Array(this.bw * Math.ceil(world.H / BS));
     this.repaintAll();
   }
 
   setWorld(world: World) {
     this.world = world;
-    this.computeBase();
     this.repaintAll();
   }
 
-  // ── 지형 기본색 (고도 음영) ──
-  private computeBase() {
-    const { W, H, map } = this.world;
-    const { kind, elev } = map;
-    const lerp = (a: number[], b: number[], t: number) => a.map((v, i) => v + (b[i] - v) * t);
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const i = y * W + x;
-        const k = kind[i];
-        let c: number[];
-        if (k === Kind.Sea) {
-          c = [15, 32, 54];
-        } else if (k === Kind.River) {
-          c = [62, 118, 168];
-        } else {
-          const e = elev[i];
-          if (e < HILL_ELEV) c = lerp([96, 128, 76], [122, 130, 82], e / HILL_ELEV);
-          else if (e < MOUNTAIN_ELEV) c = lerp([122, 130, 82], [128, 114, 88], (e - HILL_ELEV) / (MOUNTAIN_ELEV - HILL_ELEV));
-          else c = lerp([128, 114, 88], [170, 160, 150], Math.min(1, (e - MOUNTAIN_ELEV) / 90));
-          if (k === Kind.Foreign) { const g = (c[0] + c[1] + c[2]) / 3; c = [g * 0.45 + 18, g * 0.45 + 20, g * 0.45 + 26]; }
-          // 북서쪽 광원 음영
-          const a = elev[Math.max(0, i - W - 1)], b = elev[Math.min(W * H - 1, i + W + 1)];
-          const s = Math.max(0.72, Math.min(1.3, 1 + (a - b) * 0.012));
-          c = c.map((v) => v * s);
+  // ── 영토 레이어 ──
+  /** 고해상도 픽셀의 주인: 주변 4개 타일 중심의 가중 투표 → 국경이 계단 대신 매끈한 곡선 */
+  private computeOwners(x0: number, y0: number, x1: number, y1: number) {
+    const { W, H, owner } = this.world;
+    const HW = this.hi.W, mask = this.hi.mask, out = this.hiOwner;
+    const cand = [-1, -1, -1, -1], wt = [0, 0, 0, 0];
+    for (let py = y0; py < y1; py++) {
+      const v = (py + 0.5) / K - 0.5;
+      let ty = Math.floor(v), fy = v - ty;
+      if (ty < 0) { ty = 0; fy = 0; } else if (ty >= H - 1) { ty = H - 2; fy = 1; }
+      for (let px = x0; px < x1; px++) {
+        const i = py * HW + px;
+        if (mask[i] !== 1) { out[i] = -1; continue; }
+        const u = (px + 0.5) / K - 0.5;
+        let tx = Math.floor(u), fx = u - tx;
+        if (tx < 0) { tx = 0; fx = 0; } else if (tx >= W - 1) { tx = W - 2; fx = 1; }
+        const t = ty * W + tx;
+        cand[0] = owner[t]; wt[0] = (1 - fx) * (1 - fy);
+        cand[1] = owner[t + 1]; wt[1] = fx * (1 - fy);
+        cand[2] = owner[t + W]; wt[2] = (1 - fx) * fy;
+        cand[3] = owner[t + W + 1]; wt[3] = fx * fy;
+        let best = -1, bw = 0;
+        for (let a = 0; a < 4; a++) {
+          const o = cand[a];
+          if (o < 0) continue;
+          let sum = wt[a];
+          for (let b = 0; b < 4; b++) if (b !== a && cand[b] === o) sum += wt[b];
+          if (sum > bw) { bw = sum; best = o; }
         }
-        this.base[i * 3] = c[0]; this.base[i * 3 + 1] = c[1]; this.base[i * 3 + 2] = c[2];
+        out[i] = best;
       }
     }
   }
 
-  private paintTile(i: number) {
-    const { W, owner, nations } = this.world;
-    const d = this.img.data;
-    const o = owner[i];
-    let r = this.base[i * 3], g = this.base[i * 3 + 1], b = this.base[i * 3 + 2];
-    if (o >= 0) {
-      const [nr, ng, nb] = nations[o].color;
-      const x = i % W;
-      const isBorder =
-        (x > 0 && owner[i - 1] >= 0 && owner[i - 1] !== o) ||
-        (x < W - 1 && owner[i + 1] >= 0 && owner[i + 1] !== o) ||
-        (owner[i - W] >= 0 && owner[i - W] !== o) ||
-        (owner[i + W] >= 0 && owner[i + W] !== o);
-      if (isBorder) { r = nr * 0.55; g = ng * 0.55; b = nb * 0.55; }
-      else { const k = 0.5; r = r * (1 - k) + nr * k; g = g * (1 - k) + ng * k; b = b * (1 - k) + nb * k; }
+  private paintPixels(x0: number, y0: number, x1: number, y1: number) {
+    const HW = this.hi.W, HH = this.hi.H, own = this.hiOwner, d = this.img.data;
+    const cols = this.world.nations.map((n) => n.color);
+    x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(HW, x1); y1 = Math.min(HH, y1);
+    for (let py = y0; py < y1; py++) {
+      for (let px = x0; px < x1; px++) {
+        const i = py * HW + px;
+        const o = own[i];
+        const j = i * 4;
+        if (o < 0) { d[j + 3] = 0; continue; }
+        const [r, g, b] = cols[o];
+        const l = px > 0 ? own[i - 1] : -1, rr = px < HW - 1 ? own[i + 1] : -1;
+        const u = py > 0 ? own[i - HW] : -1, dn = py < HH - 1 ? own[i + HW] : -1;
+        const border = (l >= 0 && l !== o) || (rr >= 0 && rr !== o) || (u >= 0 && u !== o) || (dn >= 0 && dn !== o);
+        if (border) { d[j] = r * 0.5; d[j + 1] = g * 0.5; d[j + 2] = b * 0.5; d[j + 3] = 235; }
+        else { d[j] = r; d[j + 1] = g; d[j + 2] = b; d[j + 3] = 104; }
+      }
     }
-    d[i * 4] = r; d[i * 4 + 1] = g; d[i * 4 + 2] = b; d[i * 4 + 3] = 255;
   }
 
   repaintAll() {
-    const n = this.world.W * this.world.H;
-    for (let i = 0; i < n; i++) this.paintTile(i);
+    this.computeOwners(0, 0, this.hi.W, this.hi.H);
+    this.paintPixels(0, 0, this.hi.W, this.hi.H);
     this.world.takeDirty(() => {});
-    this.terrDirty = true;
+    this.full = true;
+  }
+
+  private flushTerritory() {
+    const { W, H } = this.world;
+    const bh = Math.ceil(H / BS);
+    this.world.takeDirty((t) => {
+      const tx = t % W, ty = (t / W) | 0;
+      for (let by = Math.max(0, ((ty - 1) / BS) | 0); by <= Math.min(bh - 1, ((ty + 1) / BS) | 0); by++) {
+        for (let bx = Math.max(0, ((tx - 1) / BS) | 0); bx <= Math.min(this.bw - 1, ((tx + 1) / BS) | 0); bx++) {
+          const b = by * this.bw + bx;
+          if (!this.blocks[b]) { this.blocks[b] = 1; this.blockList.push(b); }
+        }
+      }
+    });
+    if (!this.blockList.length && !this.full) return;
+    const S = BS * K;
+    for (const b of this.blockList) {
+      const x0 = (b % this.bw) * S, y0 = ((b / this.bw) | 0) * S;
+      this.computeOwners(x0, y0, Math.min(this.hi.W, x0 + S), Math.min(this.hi.H, y0 + S));
+    }
+    for (const b of this.blockList) {
+      const x0 = (b % this.bw) * S, y0 = ((b / this.bw) | 0) * S;
+      this.paintPixels(x0 - 1, y0 - 1, x0 + S + 1, y0 + S + 1);
+    }
+    if (this.full || this.blockList.length > 250) {
+      this.octx.putImageData(this.img, 0, 0);
+    } else {
+      for (const b of this.blockList) {
+        const x0 = (b % this.bw) * S, y0 = ((b / this.bw) | 0) * S;
+        this.octx.putImageData(this.img, 0, 0, Math.max(0, x0 - 1), Math.max(0, y0 - 1), S + 2, S + 2);
+      }
+    }
+    for (const b of this.blockList) this.blocks[b] = 0;
+    this.blockList.length = 0;
+    this.full = false;
   }
 
   // ── 카메라 ──
@@ -140,18 +191,16 @@ export class Renderer {
   // ── 그리기 ──
   draw(st: DrawState) {
     const { ctx, world, cam } = this;
-    let changed = false;
-    world.takeDirty((t) => { this.paintTile(t); changed = true; });
-    if (changed || this.terrDirty) {
-      this.tctx.putImageData(this.img, 0, 0);
-      this.terrDirty = false;
-    }
+    this.flushTerritory();
 
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = '#0c1a2c';
+    ctx.fillStyle = '#0e2038';
     ctx.fillRect(0, 0, this.w, this.h);
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(this.terr, -cam.x * cam.zoom, -cam.y * cam.zoom, world.W * cam.zoom, world.H * cam.zoom);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    const ox = -cam.x * cam.zoom, oy = -cam.y * cam.zoom, mw = world.W * cam.zoom, mh = world.H * cam.zoom;
+    ctx.drawImage(this.hi.base, ox, oy, mw, mh);
+    ctx.drawImage(this.ov, ox, oy, mw, mh);
 
     const z = cam.zoom;
     const [vx0, vy0] = this.toWorld(-20, -20);
@@ -221,43 +270,56 @@ export class Renderer {
     }
 
     // 병사
-    const unit = Math.max(1, z);
+    const dpr = this.dpr;
+    const hpBars: Array<[number, number, number, number]> = [];
     for (const s of world.soldiers) {
       if (!s.alive || !inView(s.x, s.y)) continue;
       const [sx, sy] = this.toScreen(s.x, s.y);
       const n = world.nations[s.nation];
       const sel = st.selected.has(s.div);
-      if (world.map.kind[(s.y | 0) * world.W + (s.x | 0)] === 0) {
-        // 상륙정
-        const r = Math.max(3.5, unit * 1.3);
-        ctx.fillStyle = '#5b4632';
+      const rpx = UNIT_R[s.type] * z;
+      const atSea = world.map.kind[(s.y | 0) * world.W + (s.x | 0)] === 0;
+      if (rpx < 2.4) {
+        // 멀리서 볼 때: 단순한 점
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = atSea ? '#e8dcc8' : n.css;
+        ctx.strokeStyle = sel ? '#fff' : 'rgba(0,0,0,.7)';
+        ctx.lineWidth = sel ? 1.5 : 1;
         ctx.beginPath();
-        ctx.moveTo(sx - r, sy); ctx.lineTo(sx + r, sy); ctx.lineTo(sx + r * 0.6, sy + r * 0.6); ctx.lineTo(sx - r * 0.6, sy + r * 0.6);
-        ctx.closePath(); ctx.fill();
+        if (s.type === UnitType.Infantry) ctx.arc(sx, sy, 1.8, 0, Math.PI * 2);
+        else if (s.type === UnitType.Armor) ctx.rect(sx - 2.4, sy - 1.8, 4.8, 3.6);
+        else { ctx.moveTo(sx, sy - 2.6); ctx.lineTo(sx + 2.6, sy + 2); ctx.lineTo(sx - 2.6, sy + 2); ctx.closePath(); }
+        ctx.fill();
+        if (sel || z > 1.6) ctx.stroke();
+        continue;
       }
-      ctx.fillStyle = n.css;
-      ctx.strokeStyle = sel ? '#fff' : 'rgba(0,0,0,.75)';
-      ctx.lineWidth = sel ? 1.5 : 1;
-      ctx.beginPath();
-      if (s.type === UnitType.Infantry) {
-        const r = Math.max(1.8, unit * 0.55);
-        ctx.arc(sx, sy, r, 0, Math.PI * 2);
-      } else if (s.type === UnitType.Armor) {
-        const r = Math.max(2.6, unit * 0.85);
-        ctx.rect(sx - r, sy - r * 0.75, r * 2, r * 1.5);
-      } else {
-        const r = Math.max(2.6, unit * 0.8);
-        ctx.moveTo(sx, sy - r); ctx.lineTo(sx + r, sy + r * 0.8); ctx.lineTo(sx - r, sy + r * 0.8); ctx.closePath();
+      // 바라보는 방향: 조준 중인 적, 아니면 부대 진행 방향
+      const tg = s.target && s.target.alive ? s.target : null;
+      const ang = tg ? Math.atan2(tg.y - s.y, tg.x - s.x) : Math.atan2(s.div.fy, s.div.fx);
+      const r = Math.min(26, Math.round(rpx));
+      const k = rpx / r;
+      const cos = Math.cos(ang) * dpr, sin = Math.sin(ang) * dpr;
+      if (sel) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.strokeStyle = 'rgba(255,255,255,.95)';
+        ctx.lineWidth = Math.max(1.5, rpx * 0.16);
+        ctx.beginPath(); ctx.arc(sx, sy, rpx * 1.3, 0, Math.PI * 2); ctx.stroke();
       }
-      ctx.fill();
-      if (z > 1.6 || sel) ctx.stroke();
-      // 체력 낮으면 표시
+      ctx.setTransform(cos * k, sin * k, -sin * k, cos * k, sx * dpr, sy * dpr);
+      if (atSea) {
+        const b = boatSprite(r, dpr);
+        ctx.drawImage(b, -b.width / 2, -b.height / 2);
+      }
+      const sp = unitSprite(s.type, n.color, r, dpr);
+      ctx.drawImage(sp, -sp.width / 2, -sp.height / 2);
       const hpR = s.hp / STATS[s.type].hp;
-      if (z >= 4 && hpR < 0.99) {
-        ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(sx - 4, sy - unit * 1.4 - 3, 8, 2);
-        ctx.fillStyle = hpR > 0.5 ? '#4ade80' : hpR > 0.25 ? '#facc15' : '#f87171';
-        ctx.fillRect(sx - 4, sy - unit * 1.4 - 3, 8 * hpR, 2);
-      }
+      if (z >= 4 && hpR < 0.99) hpBars.push([sx, sy - rpx * 1.5 - 3, Math.max(8, rpx * 1.6), hpR]);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    for (const [x, y, w, hpR] of hpBars) {
+      ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(x - w / 2 - 0.5, y - 0.5, w + 1, 3);
+      ctx.fillStyle = hpR > 0.5 ? '#4ade80' : hpR > 0.25 ? '#facc15' : '#f87171';
+      ctx.fillRect(x - w / 2, y, w * hpR, 2);
     }
 
     // 플레이어 부대 배지
@@ -265,18 +327,25 @@ export class Renderer {
       ctx.font = '700 10px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      const myCol = world.player.css;
       for (const d of world.divisions) {
         if (d.nation !== world.playerId || !inView(d.cx, d.cy)) continue;
         const [sx, sy] = this.toScreen(d.cx, d.cy);
-        const by = sy - Math.max(14, z * 5);
+        const by = sy - Math.max(16, z * 4.5);
         const ratio = d.soldiers.length / STATS[d.type].divisionSize;
         const sel = st.selected.has(d);
-        ctx.fillStyle = sel ? 'rgba(255,255,255,.92)' : 'rgba(8,12,24,.78)';
-        ctx.fillRect(sx - 17, by - 7, 34, 14);
+        const bw = 40, bh = 15;
+        ctx.fillStyle = sel ? 'rgba(255,255,255,.95)' : 'rgba(10,14,28,.82)';
+        this.pill(sx - bw / 2, by - bh / 2, bw, bh, 4);
+        ctx.fill();
+        ctx.fillStyle = myCol;
+        ctx.fillRect(sx - bw / 2 + 2, by - bh / 2 + 2, 3, bh - 4);
         ctx.fillStyle = sel ? '#111' : '#fff';
-        ctx.fillText(STATS[d.type].short, sx, by - 0.5);
+        ctx.fillText(`${UNIT_ICON[d.type]} ${d.soldiers.length}`, sx + 2, by);
+        ctx.fillStyle = 'rgba(0,0,0,.5)';
+        ctx.fillRect(sx - bw / 2 + 2, by + bh / 2 + 1, bw - 4, 2.5);
         ctx.fillStyle = d.engaged ? '#f87171' : '#4ade80';
-        ctx.fillRect(sx - 17, by + 7, 34 * ratio, 2.5);
+        ctx.fillRect(sx - bw / 2 + 2, by + bh / 2 + 1, (bw - 4) * Math.min(1, ratio), 2.5);
       }
     }
 
@@ -292,13 +361,13 @@ export class Renderer {
       ctx.strokeStyle = '#fff';
       ctx.lineWidth = 1.5;
       if (isCap) {
-        this.star(sx, sy, Math.max(6, z * 2.2));
+        this.star(sx, sy, Math.min(13, Math.max(6, z * 2.2)));
       } else {
-        ctx.beginPath(); ctx.arc(sx, sy, Math.max(3, z * 1.1), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(sx, sy, Math.min(7, Math.max(3, z * 1.1)), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       }
       if (z >= 1.4 || isCap) {
         ctx.font = `${isCap ? 800 : 600} ${isCap ? 12 : 11}px system-ui, sans-serif`;
-        this.label(c.name, sx, sy + Math.max(10, z * 3.2), '#fff');
+        this.label(c.name, sx, sy + Math.min(20, Math.max(10, z * 3.2)), '#fff');
       }
       // 포위 게이지
       if (c.siegeBy >= 0 || c.garrison < c.maxGarrison - 1) {
@@ -371,6 +440,17 @@ export class Renderer {
     ctx.fillStyle = color;
     ctx.fillText(text, x, y);
     ctx.globalAlpha = 1;
+  }
+
+  private pill(x: number, y: number, w: number, h: number, r: number) {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
   }
 
   private star(x: number, y: number, r: number) {

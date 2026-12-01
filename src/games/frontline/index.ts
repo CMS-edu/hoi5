@@ -103,7 +103,6 @@ const HTML = `
 
   <div class="fl-overlay fl-result hidden"><div class="fl-panel"></div></div>
 
-  <div class="fl-rotate"><div>📱↻</div><p>화면을 <b>가로로</b> 돌리면 훨씬 편해요</p><button data-toggle="rotate">그래도 세로로 할게요</button></div>
 
   <div class="fl-overlay fl-multi hidden"><div class="fl-panel"></div></div>
 
@@ -864,7 +863,10 @@ class Game {
     // 선택 정보
     const sel = this.selectedList();
     const info = this.$('.fl-sel-info');
-    if (!sel.length) info.innerHTML = this.draw.frontMode ? '' : '부대를 선택하세요 (클릭 / 드래그 · Q 전체)';
+    if (!sel.length) {
+      const touch = matchMedia('(pointer: coarse)').matches;
+      info.innerHTML = this.draw.frontMode ? '' : touch ? '부대를 탭해서 선택 (길게 눌러 드래그: 여러 개)' : '부대를 선택하세요 (클릭 / 드래그 · Q 전체)';
+    }
     else {
       const counts = [0, 0, 0];
       let men = 0;
