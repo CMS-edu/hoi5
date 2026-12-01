@@ -28,8 +28,12 @@ npm run dev
 - `src/games/frontline/` — 한반도 전선 (`sim/` 로직, `render/` 화면, `map/` 지도)
 - `scripts/build-korea-mask.mjs` — 한반도 해안선 마스크 재생성 (`npm run map`)
 
-## 배포 (Render)
+## 배포 (Render Web Service)
 
-`render.yaml`이 포함되어 있어요. Render 대시보드 → **New → Blueprint** → 이 저장소 선택.
-수동으로 만들 경우: Static Site, Build Command `npm ci && npm run build`, Publish Directory `dist`.
-한 페이지 앱(해시 라우팅: `#frontline`)이라 별도 리다이렉트 설정이 필요 없어요.
+정적 사이트가 아니라 **Node 웹 서비스**로 배포해요. 나중에 같은 서버에 WebSocket을 붙여 멀티플레이를 만들 수 있어요.
+
+- 서버: `server/index.mjs` (빌드된 `dist` 제공, 헬스체크 `/healthz`)
+- 로컬 실행: `npm run build && npm start` → http://localhost:3000
+- Render: 대시보드 → **New → Blueprint** → 이 저장소 → `render.yaml` 적용
+  - 직접 만들 경우: Web Service, Build `npm ci --include=dev && npm run build`, Start `npm start`, Health Check `/healthz`
+- `render.yaml`은 지금 `claude/keen-turing-z0o0f3` 브랜치를 배포해요. 나중에 `main`으로 합치면 `branch:` 값을 바꾸세요.

@@ -1,8 +1,14 @@
-# Render Blueprint — Static Site
-# Render 대시보드에서 New → Blueprint → 이 저장소 선택
+# Render Blueprint — Node 웹 서비스 (나중에 같은 서버에 멀티플레이 WebSocket 추가)
+# Render 대시보드 → New → Blueprint → 이 저장소 선택
 services:
   - type: web
     name: cmstar-gaming-hub
-    runtime: static
-    buildCommand: npm ci && npm run build
-    staticPublishPath: ./dist
+    runtime: node
+    plan: free
+    branch: claude/keen-turing-z0o0f3
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"

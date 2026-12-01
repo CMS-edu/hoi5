@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "map": "node scripts/build-korea-mask.mjs"
+    "map": "node scripts/build-korea-mask.mjs",
+    "start": "node server/index.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",
@@ -15,5 +16,8 @@
     "typescript": "^5.6.3",
     "vite": "^5.4.11",
     "world-atlas": "^2.0.2"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
