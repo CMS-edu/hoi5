@@ -50,6 +50,8 @@ export interface Nation {
   /** 사람 플레이어: 신규 부대 배치 방식 */
   deployMode: 'front' | 'rally' | 'hold';
   rally: { x: number; y: number } | null;
+  /** 사람 플레이어: 자동 생산 */
+  autoProduce: boolean;
   fallenAt: number;
 }
 
@@ -112,6 +114,8 @@ export interface Division {
   idle: number;
   reinforceT: number;
   alive: boolean;
+  /** 플레이어가 직접 이동/정지 명령을 내린 부대 (자동 전선 배치에서 제외) */
+  manual: boolean;
 }
 
 export interface Front {
@@ -264,6 +268,7 @@ export class World {
         aiTarget: -1,
         deployMode: 'front',
         rally: null,
+        autoProduce: true,
         fallenAt: -1,
       });
     });
@@ -290,6 +295,8 @@ export class World {
     this.updateEconomy(0);
     this.scanBorders();
     this.updateSupply();
+    // 사람 플레이어의 시작 부대도 국경에 자동 배치
+    for (const n of this.nations) if (n.isPlayer) for (const d of this.divisionsOf(n.id)) this.autoFront(n, d);
   }
 
   // ───────────────────────── 초기 영토: 지형 가중 보로노이 ─────────────────────────
@@ -358,6 +365,7 @@ export class World {
     const k = divs.length;
     divs.forEach((d, i) => {
       this.leaveFront(d);
+      d.manual = true;
       const off = k > 1 ? (i - (k - 1) / 2) * 7 : 0;
       // 부대 진행 방향의 수직으로 펼침
       const dx = tx - d.x, dy = ty - d.y;
@@ -371,6 +379,7 @@ export class World {
   orderHold(divs: Division[]) {
     for (const d of divs) {
       this.leaveFront(d);
+      d.manual = true;
       d.path = null;
       d.goalX = d.x; d.goalY = d.y;
     }
@@ -386,6 +395,7 @@ export class World {
       this.fronts.push(f);
     }
     for (const d of divs) {
+      d.manual = false;
       if (d.front === f) continue;
       this.leaveFront(d);
       d.front = f;
@@ -426,7 +436,7 @@ export class World {
     const d: Division = {
       id: this.nextId++, nation, type, soldiers: [], x, y, cx: x, cy: y,
       path: null, pathI: 0, goalX: x, goalY: y, fx: 0, fy: -1, front: null,
-      engaged: false, idle: 0, reinforceT: ECONOMY.reinforceInterval, alive: true,
+      engaged: false, idle: 0, reinforceT: ECONOMY.reinforceInterval, alive: true, manual: false,
     };
     if (!this.nav.passable(x, y)) {
       const c = this.cities[this.nations[nation].capital];
@@ -505,6 +515,7 @@ export class World {
       this.updateSupply();
       this.scanBorders();
       for (const f of [...this.fronts]) this.updateFront(f);
+      for (const n of this.nations) if (n.alive && n.isPlayer) this.humanAssist(n);
       this.proposals = this.proposals.filter((p) => p.expires > this.time && this.nations[p.from].alive);
     }
 
@@ -1023,6 +1034,9 @@ export class World {
           const pts = front.points;
           tx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
           ty = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+        } else {
+          const e = this.mainEnemy(n);
+          if (e) { tx = e.cx; ty = e.cy; }
         }
       }
     } else if (n.aiTarget >= 0 && this.nations[n.aiTarget].alive) {
@@ -1033,9 +1047,63 @@ export class World {
     const d = this.spawnDivision(n.id, type, c.x + Math.cos(a) * 4, c.y + Math.sin(a) * 4);
     if (!n.isPlayer) return;
     let where = `${c.name}에서 대기`;
-    if (front) { this.assignFront([d], front.enemy); where = `${this.nations[front.enemy].name} 방면 전선으로 이동`; }
+    if (n.deployMode === 'front') {
+      const f = this.autoFront(n, d);
+      if (f) where = `${this.nations[f.enemy].name} 방면 전선으로 이동`;
+    }
     else if (n.deployMode === 'rally' && n.rally) { this.setGoal(d, n.rally.x, n.rally.y, true); where = '🚩 집결지로 이동'; }
     this.pushEvent(`🏭 ${c.name}에서 ${STATS[type].name} 생산 → ${where}`, 'info', undefined, n.id);
+  }
+
+  /** 적대적인 이웃 중 국경이 가장 긴 나라 */
+  private mainEnemy(n: Nation): Nation | null {
+    let best: Nation | null = null, bl = 4;
+    for (const o of this.nations) {
+      if (!o.alive || !this.hostile(n.id, o.id)) continue;
+      if (this.borderLen[n.id][o.id] > bl) { bl = this.borderLen[n.id][o.id]; best = o; }
+    }
+    return best;
+  }
+
+  /** 부대 하나를 가장 부대가 부족한 적대 국경에 배치 (국경 길이 대비) */
+  private autoFront(n: Nation, d: Division): Front | null {
+    let best: Nation | null = null, bestR = Infinity;
+    for (const o of this.nations) {
+      if (!o.alive || !this.hostile(n.id, o.id)) continue;
+      const bl = this.borderLen[n.id][o.id];
+      if (bl <= 4) continue;
+      const f = this.fronts.find((x) => x.nation === n.id && x.enemy === o.id);
+      const r = (f ? f.divisions.length : 0) / Math.sqrt(bl);
+      if (r < bestR) { bestR = r; best = o; }
+    }
+    return best ? this.assignFront([d], best.id) : null;
+  }
+
+  /** 사람 플레이어 보조: 자동 생산 + 전선을 잃은 부대 재배치 (1초마다) */
+  private humanAssist(n: Nation) {
+    if (n.autoProduce) {
+      const enemy = this.thinnestFront(n.id) ? this.nations[this.thinnestFront(n.id)!.enemy] : this.mainEnemy(n);
+      while (n.queue.length < 1 + this.productionLines(n)) {
+        const type = this.chooseUnit(enemy);
+        // 병사 보충용 돈은 조금 남겨 둔다
+        if (n.money < STATS[type].cost + 40 || !this.enqueue(n.id, type)) break;
+      }
+    }
+    if (n.deployMode === 'front') {
+      for (const d of this.divisions) {
+        if (d.nation === n.id && !d.front && !d.manual && !d.path && !d.engaged && d.idle > 3) this.autoFront(n, d);
+      }
+    }
+  }
+
+  /** 생산할 병종: 보병 위주 + 상대 주력의 카운터 */
+  chooseUnit(enemy: Nation | null): UnitType {
+    const r = this.rng.next();
+    if (!enemy) return r < 0.7 ? UnitType.Infantry : this.rng.pick([UnitType.Armor, UnitType.Artillery]);
+    const tc = enemy.typeCounts;
+    const dom = tc[1] >= tc[0] * 0.6 && tc[1] >= tc[2] ? UnitType.Armor : tc[2] > tc[0] * 0.6 ? UnitType.Artillery : UnitType.Infantry;
+    const counter = [UnitType.Armor, UnitType.Artillery, UnitType.Infantry][dom];
+    return r < 0.45 ? counter : r < 0.8 ? UnitType.Infantry : this.rng.pick([UnitType.Armor, UnitType.Artillery]);
   }
 
   // ───────────────────────── 국경 · 전선 ─────────────────────────
@@ -1272,15 +1340,7 @@ export class World {
     const primary = this.aiPrimaryTarget(n, neighbors);
     n.aiTarget = primary ? primary.id : -1;
     while (n.queue.length < 1 + this.productionLines(n) && myDivs.length + n.queue.length < 45) {
-      let type: UnitType = UnitType.Infantry;
-      const r = this.rng.next();
-      if (primary) {
-        const tc = primary.typeCounts;
-        const dom = tc[1] >= tc[0] * 0.6 && tc[1] >= tc[2] ? UnitType.Armor : tc[2] > tc[0] * 0.6 ? UnitType.Artillery : UnitType.Infantry;
-        const counter = [UnitType.Armor, UnitType.Artillery, UnitType.Infantry][dom];
-        type = r < 0.45 ? counter : r < 0.8 ? UnitType.Infantry : this.rng.pick([UnitType.Armor, UnitType.Artillery]);
-      }
-      if (!this.enqueue(n.id, type)) break;
+      if (!this.enqueue(n.id, this.chooseUnit(primary))) break;
     }
     if (!neighbors.length) return;
 
@@ -1333,7 +1393,9 @@ export class World {
   private aiPrimaryTarget(n: Nation, neighbors: Nation[]): Nation | null {
     let best: Nation | null = null, bestScore = -Infinity;
     for (const o of neighbors) {
-      const score = (n.strength + 5) / (o.strength + 5) + this.rng.next() * 0.15;
+      // 이미 다른 나라들이 노리는 상대는 덜 노린다 (한 나라 몰매 방지)
+      const piling = this.nations.filter((x) => x.alive && x !== n && x.aiTarget === o.id).length;
+      const score = ((n.strength + 5) / (o.strength + 5)) / (1 + 0.6 * piling) + this.rng.next() * 0.15;
       if (score > bestScore) { bestScore = score; best = o; }
     }
     return best;

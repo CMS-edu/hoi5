@@ -76,6 +76,7 @@ const HTML = `
         <button data-cmd="all" title="모든 부대 선택">전체 선택 <kbd>Q</kbd></button>
         <button data-cmd="deploy" class="fl-deploy" title="새로 생산된 부대를 어디로 보낼지"><span class="lbl">신규 부대: </span><b></b></button>
         <button data-cmd="rally" title="집결지를 찍으면 그 근처 도시에서 생산되고 집결지로 이동">🚩 집결지 <kbd>R</kbd></button>
+        <button data-cmd="auto" class="fl-auto" title="돈이 모이는 대로 자동으로 부대 생산 (보병 위주 + 적 주력의 카운터)">🏭 자동 생산: <b></b></button>
       </div>
     </div>
   </div>
@@ -135,6 +136,8 @@ const HTML = `
       <li>산지: 이동 느림, 방어 +30% · 강: 이동 느림, 강 위에서 공격 −25%.</li>
       <li><b>동맹</b>: 동맹끼리는 싸우지 않고 땅도 빼앗지 않습니다. 언제든 파기할 수 있지만, 파기하면 45초간 재동맹 불가 + 상대가 원한을 품어요. AI도 강해지면 배신합니다!</li>
       <li><b>상륙</b>: 바다를 우클릭하면 상륙정으로 바다를 건너요. 바다 위에서는 사격 불가 · 받는 피해 1.5배. 적 해안에 닿으면 내 땅과 떨어져 있어도 교두보를 점령합니다.</li>
+      <li><b>자동 생산</b>(기본 켜짐): 돈이 모이는 대로 보병 위주로, 적 주력 병종의 카운터를 섞어 생산해요. 직접 고르고 싶으면 "🏭 자동 생산" 버튼으로 끄세요.</li>
+      <li><b>자동 전선 배치</b>: 시작 부대와 새 부대는 적과 맞닿은 국경 중 가장 얇은 곳으로 갑니다. 직접 이동·정지 명령을 내린 부대는 자동 배치에서 빠져요 (F로 다시 전선 배치).</li>
       <li><b>생산</b>: 새 부대는 보급이 닿는 내 도시 중 목적지(가장 얇은 전선 또는 🚩집결지)에서 가장 가까운 도시에서 나옵니다. 하단의 "신규 부대" 버튼으로 전선 보강 / 집결지 / 대기를 고르세요.</li>
       <li>시간 제한 없음 — <b>마지막 한 나라</b>가 남으면 끝. 빨리 통일할수록 보너스 점수.</li>
     </ul>
@@ -220,9 +223,15 @@ class Game {
         <span class="sw" style="background:${n.css}"></span>
         <span class="cap">${esc(w.cities[n.capital].name)}</span>
         <span class="who">${n.isPlayer ? '👉 학생회 (나)' : `${esc(n.name)} · ${esc(n.commanderName)}`}</span>
-        <span class="size">${((n.tiles / w.map.landCount) * 100).toFixed(0)}%</span>
+        <span class="size">${((n.tiles / w.map.landCount) * 100).toFixed(0)}% · ${this.neighborTag(n.id)}</span>
       </button>`).join('');
     this.el.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((b) => b.classList.toggle('on', b.dataset.diff === this.diff));
+  }
+
+  /** 맞닿은 나라 수 → 난이도 힌트 */
+  private neighborTag(id: number) {
+    const k = this.world.nations.filter((o) => o.id !== id && this.world.borderLen[id][o.id] > 4).length;
+    return k >= 4 ? `<b class="warn">이웃 ${k} 😰</b>` : k === 3 ? `이웃 ${k}` : `이웃 ${k} 👍`;
   }
 
   private chooseSlot(slot: number) {
@@ -304,6 +313,13 @@ class Game {
       if (next === 'rally' && !p.rally) { this.rallyMode = true; this.flashBanner('🚩 집결지를 지도에서 클릭하세요'); }
       if (this.mode === 'remote') p.deployMode = next; // 화면에 바로 반영
       this.exec({ c: 'deploy', mode: next });
+      return;
+    }
+    if (cmd === 'auto') {
+      const p = this.world.player;
+      if (this.mode === 'remote') p.autoProduce = !p.autoProduce; // 화면에 바로 반영
+      this.exec({ c: 'auto', on: this.mode === 'remote' ? p.autoProduce : !p.autoProduce });
+      this.updateHud();
       return;
     }
     if (cmd === 'rally') {
@@ -827,6 +843,9 @@ class Game {
       <div class="dim">도시 점령 시 💰${ECONOMY.cityPlunder} 약탈 · 도시 3곳마다 생산 속도 +1배</div>`;
     const dm = { front: '🛡️ 전선 보강', rally: '🚩 집결지', hold: '✋ 대기' }[p.deployMode];
     this.$('.fl-deploy b').textContent = dm;
+    const auto = this.$('.fl-auto');
+    auto.querySelector('b')!.textContent = p.autoProduce ? '켜짐' : '꺼짐';
+    auto.classList.toggle('on', p.autoProduce);
     if (this.rallyMode) { const b = this.$('.fl-banner'); b.textContent = '🚩 집결지를 지도에서 클릭하세요 (Esc 취소)'; b.classList.remove('hidden'); }
 
     // 순위

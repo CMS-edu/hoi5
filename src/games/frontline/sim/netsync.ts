@@ -46,7 +46,7 @@ export function buildCommon(w: World, prevT: number, prevSeq: number) {
     Math.round(n.money), Math.round(n.manpower), +n.moneyRate.toFixed(2), +n.manpowerRate.toFixed(2),
     n.tiles, n.cities, n.alive ? 1 : 0, +n.buildProgress.toFixed(2), Math.round(n.cx), Math.round(n.cy),
     Math.round(n.strength), n.typeCounts[0], n.typeCounts[1], n.typeCounts[2], n.kills, n.losses,
-    +n.fallenAt.toFixed(1), n.isPlayer ? 1 : 0, DEPLOY.indexOf(n.deployMode),
+    +n.fallenAt.toFixed(1), n.isPlayer ? 1 : 0, DEPLOY.indexOf(n.deployMode), n.autoProduce ? 1 : 0,
   ]);
   const cities: number[] = [];
   for (const c of w.cities) cities.push(c.owner, Math.round(c.garrison), c.siegeBy);
@@ -168,6 +168,7 @@ export class Mirror {
       n.kills = v[14]; n.losses = v[15]; n.fallenAt = v[16];
       n.isPlayer = v[17] === 1 || i === w.playerId;
       n.deployMode = DEPLOY[v[18]] ?? 'front';
+      n.autoProduce = v[19] === 1;
       n.queue = (s.queues[i] ?? []) as UnitType[];
       const r = s.rally[i];
       n.rally = r ? { x: r[0], y: r[1] } : null;
@@ -195,7 +196,7 @@ export class Mirror {
       if (!d) {
         d = {
           id, nation: s.divs[i + 1], type: s.divs[i + 2], soldiers: [], x: 0, y: 0, cx, cy, path: null, pathI: 0,
-          goalX: 0, goalY: 0, fx: 0, fy: -1, front: null, engaged: false, idle: 0, reinforceT: 0, alive: true,
+          goalX: 0, goalY: 0, fx: 0, fy: -1, front: null, engaged: false, idle: 0, reinforceT: 0, alive: true, manual: false,
         };
         this.divs.set(id, d);
         this.sInterp.set(d, { x0: cx, y0: cy, x1: cx, y1: cy });

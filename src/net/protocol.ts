@@ -15,7 +15,8 @@ export type GameCommand =
   | { c: 'break'; target: number }
   | { c: 'answer'; from: number; accept: boolean }
   | { c: 'deploy'; mode: DeployMode }
-  | { c: 'rally'; x: number; y: number };
+  | { c: 'rally'; x: number; y: number }
+  | { c: 'auto'; on: boolean };
 
 export interface RoomSettings { difficulty: Difficulty; speed: number; }
 

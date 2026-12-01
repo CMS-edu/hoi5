@@ -64,6 +64,9 @@ export function applyCommand(w: World, me: number, cmd: GameCommand): string | n
     case 'deploy':
       if (cmd.mode === 'front' || cmd.mode === 'rally' || cmd.mode === 'hold') n.deployMode = cmd.mode;
       return null;
+    case 'auto':
+      n.autoProduce = !!cmd.on;
+      return n.autoProduce ? '🏭 자동 생산 켜짐 — 돈이 모이는 대로 부대를 생산해요' : '🏭 자동 생산 꺼짐';
     case 'rally': {
       const x = num(cmd.x), y = num(cmd.y);
       if (Number.isNaN(x) || !w.nav.passable(x, y)) return '집결지는 육지에 찍어야 해요';
