@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build && npm run build:server",
     "preview": "vite preview",
-    "map": "node scripts/build-korea-mask.mjs && MASK_K=3 node scripts/build-korea-mask.mjs",
+    "map": "node scripts/build-masks.mjs",
     "start": "node dist-server/server.mjs",
     "build:server": "esbuild server/main.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
     "dev:server": "npm run build:server && node dist-server/server.mjs"

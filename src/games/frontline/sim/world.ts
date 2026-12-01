@@ -1,5 +1,5 @@
 // 한반도 전선 시뮬레이션. 렌더링과 분리된 순수 로직 (고정 틱, 시드 RNG).
-import { generateMap, isPlayable, type GameMap } from '../map/mapgen';
+import { isPlayable, Kind, type GameMap } from '../map/mapgen';
 import type { Teacher } from '../../../data/teachers';
 import {
   BONUS, OVEREXTEND, CAPTURE, CITY, COMBAT, DAMAGE_MULT, DIFFICULTY, ECONOMY, SEA_DAMAGE_TAKEN, SEA_SPEED, STATS, TICK, UnitType,
@@ -47,6 +47,8 @@ export interface Nation {
   diploNext: number;
   /** AI가 지금 노리는 나라 (생산 위치 결정용) */
   aiTarget: number;
+  /** AI: 다음 상륙 작전 시각 */
+  navalNext: number;
   /** 사람 플레이어: 신규 부대 배치 방식 */
   deployMode: 'front' | 'rally' | 'hold';
   rally: { x: number; y: number } | null;
@@ -144,6 +146,8 @@ export interface SetupOptions {
   seed: number;
   playerSlot: number; // 시작 수도 인덱스(0..7)
   playerName: string;
+  /** 미리 불러온 지도 (loadMap) */
+  map: GameMap;
   /** 멀티플레이: 사람 플레이어 목록 (없으면 playerSlot/playerName 한 명) */
   humans?: Array<{ slot: number; name: string }>;
   difficulty: Difficulty;
@@ -201,6 +205,7 @@ export class World {
 
   /** 서버 동기화용: 소유가 바뀐 타일 (tile, owner) 기록 */
   tileLog: number[] = [];
+  private navalNotified = new Set<number>();
   eventSeq = 0;
   logTiles = false;
   private soldierSeq = 1;
@@ -212,7 +217,7 @@ export class World {
   private bfsQueue: Int32Array;
 
   constructor(opts: SetupOptions) {
-    this.map = generateMap();
+    this.map = opts.map;
     this.W = this.map.W;
     this.H = this.map.H;
     const N = this.W * this.H;
@@ -273,6 +278,7 @@ export class World {
         aiNext: 1 + id * 0.25,
         diploNext: 20 + id * 1.5,
         aiTarget: -1,
+        navalNext: 30 + id * 3,
         deployMode: 'front',
         rally: null,
         autoProduce: true,
@@ -326,12 +332,15 @@ export class World {
   private partitionTerritory(capitals: City[]) {
     const { W, H } = this;
     const dist = new Float64Array(W * H).fill(Infinity);
+    // 바다도 비싼 비용으로 건너가며 퍼뜨린다 → 섬과 다른 대륙도 가장 가까운 나라 땅이 된다
+    const src = new Int8Array(W * H).fill(-1);
     const heap = new MinHeap();
     capitals.forEach((c, id) => {
       dist[c.tile] = 0;
-      this.owner[c.tile] = id;
+      src[c.tile] = id;
       heap.push(0, c.tile);
     });
+    const kind = this.map.kind;
     while (heap.size) {
       const i = heap.pop();
       const d = heap.lastPri;
@@ -341,15 +350,20 @@ export class World {
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
         const j = ny * W + nx;
-        if (!isPlayable(this.map.kind[j])) continue;
-        const nd = d + 1 / this.map.speed[j] + (this.map.defense[j] > 0.2 ? 1.5 : 0);
+        const k = kind[j];
+        let step: number;
+        if (isPlayable(k)) step = 1 / this.map.speed[j] + (this.map.defense[j] > 0.2 ? 1.5 : 0);
+        else if (k === Kind.Sea) step = 6;
+        else continue;
+        const nd = d + step;
         if (nd < dist[j]) {
           dist[j] = nd;
-          this.owner[j] = this.owner[i];
+          src[j] = src[i];
           heap.push(nd, j);
         }
       }
     }
+    for (let i = 0; i < W * H; i++) if (isPlayable(kind[i])) this.owner[i] = src[i];
     for (let i = 0; i < this.owner.length; i++) {
       const o = this.owner[i];
       if (o >= 0) this.nations[o].tiles++;
@@ -1124,6 +1138,15 @@ export class World {
       for (const d of this.divisions) {
         if (d.nation === n.id && !d.front && !d.manual && !d.path && !d.engaged && d.idle > 3) this.autoFront(n, d);
       }
+      // 육지로 맞닿은 적이 없으면 (섬·다른 대륙) 자동 상륙 작전
+      if (!this.mainEnemy(n)) {
+        const auto = this.divisions.filter((d) => d.nation === n.id && !d.manual);
+        if (auto.length && this.time >= n.navalNext && !this.navalNotified.has(n.id)) {
+          this.navalNotified.add(n.id);
+          this.pushEvent('⛵ 육지로 맞닿은 적이 없어 바다 건너 상륙 작전을 시작합니다', 'player', undefined, n.id);
+        }
+        this.aiNaval(n, auto);
+      }
     }
   }
 
@@ -1402,7 +1425,7 @@ export class World {
     while (n.queue.length < 1 + this.productionLines(n) && myDivs.length + n.queue.length < 45) {
       if (!this.enqueue(n.id, this.chooseUnit(primary))) break;
     }
-    if (!neighbors.length) return;
+    if (!neighbors.length) { this.aiNaval(n, myDivs); return; }
 
     // ── 전선 배분 ──
     const weights = neighbors.map((o) => Math.pow(this.borderLen[n.id][o.id], 0.6) * (o === primary ? 2.2 : 1) * (1 + o.strength / (n.strength + 1) * 0.3));
@@ -1448,6 +1471,42 @@ export class World {
       const want = !grace && (enemy === primary ? ratio > 1.1 : ratio > 1.7);
       if (f.offensive !== want && (want || ratio < 0.9)) this.setOffensive(f, want);
     }
+  }
+
+  /** 육지로 맞닿은 적이 없으면 바다 건너 가장 가까운 적에게 상륙 */
+  private aiNaval(n: Nation, myDivs: Division[]) {
+    if (this.time < n.navalNext || !myDivs.length) return;
+    n.navalNext = this.time + 20;
+    const cap = this.cities[n.capital];
+    const fromX = cap.owner === n.id ? cap.x : n.cx, fromY = cap.owner === n.id ? cap.y : n.cy;
+    let target: Nation | null = null, td = Infinity;
+    for (const o of this.nations) {
+      if (!o.alive || !this.hostile(n.id, o.id)) continue;
+      const d = Math.hypot(o.cx - fromX, o.cy - fromY);
+      if (d < td) { td = d; target = o; }
+    }
+    if (!target) return;
+    // 상대 해안 타일 중 내 쪽에서 가장 가까운 곳
+    const { W, H, owner } = this;
+    const kind = this.map.kind;
+    let best = -1, bd = Infinity;
+    for (let y = 1; y < H - 1; y += 2) {
+      for (let x = 1 + (y & 2 ? 1 : 0); x < W - 1; x += 2) {
+        const i = y * W + x;
+        if (owner[i] !== target.id) continue;
+        if (kind[i - 1] !== 0 && kind[i + 1] !== 0 && kind[i - W] !== 0 && kind[i + W] !== 0) continue;
+        const d = Math.hypot(x - fromX, y - fromY);
+        if (d < bd) { bd = d; best = i; }
+      }
+    }
+    if (best < 0) return;
+    const lx = (best % W) + 0.5, ly = ((best / W) | 0) + 0.5;
+    const idle = myDivs.filter((d) => !d.front && !d.path && !d.engaged);
+    // 본토 방어용으로 1개는 남긴다
+    idle.slice(myDivs.length > 2 ? 1 : 0).forEach((d, i) => {
+      this.setGoal(d, lx + ((i % 3) - 1) * 4, ly + (Math.floor(i / 3) - 1) * 4, true);
+    });
+    n.aiTarget = target.id;
   }
 
   private aiPrimaryTarget(n: Nation, neighbors: Nation[]): Nation | null {

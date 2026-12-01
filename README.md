@@ -26,7 +26,8 @@ npm run dev
 - `src/shared/` — 계정(auth), 기록(records), 게임 목록(games)
 - `src/data/teachers.ts` — 공용 선생님 로스터
 - `src/games/frontline/` — 한반도 전선 (`sim/` 로직, `render/` 화면, `map/` 지도)
-- `scripts/build-korea-mask.mjs` — 한반도 해안선 마스크 재생성 (`npm run map`)
+- `scripts/build-masks.mjs` — 지도 해안선 데이터 재생성 (`npm run map`, 범위는 `src/games/frontline/map/map-bounds.json`)
+- `src/games/frontline/map/maps.ts` — 지도 목록 (한반도 · 동아시아 · 유럽 · 세계): 수도 8곳 · 도시 · 산맥 · 강
 
 ## 멀티플레이 (한반도 전선)
 

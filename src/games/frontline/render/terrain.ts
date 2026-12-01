@@ -1,8 +1,7 @@
 // 고해상도 지형 레이어 (화면 표시 전용).
 // 게임 계산 격자(420×780)의 K배 해상도로 해안선 · 고도 음영 · 얕은 바다 · 강을 그린다.
 // 지도는 매 판 같으므로 한 번 만들어 캐시한다.
-import { MASK_H, MASK_RLE_B64, MASK_W } from '../map/korea-mask-x3';
-import { RIVERS, project } from '../map/geo';
+import { decodeMask, projector } from '../map/maps';
 import type { GameMap } from '../map/mapgen';
 import { valueNoise } from '../sim/util';
 
@@ -16,25 +15,22 @@ export interface HiMap {
   base: HTMLCanvasElement;
 }
 
-let cache: HiMap | null = null;
+const cache = new Map<string, HiMap>();
 
-function decodeMask(): Uint8Array {
-  const bin = atob(MASK_RLE_B64);
-  const out = new Uint8Array(MASK_W * MASK_H);
-  let o = 0;
-  for (let i = 0; i < bin.length; i += 2) {
-    const n = bin.charCodeAt(i + 1);
-    out.fill(bin.charCodeAt(i), o, o + n);
-    o += n;
-  }
-  return out;
+/** 지도의 고해상도 표시 레이어 (지도별로 한 번만 만든다) */
+export async function loadHiMap(map: GameMap): Promise<HiMap> {
+  const hit = cache.get(map.def.id);
+  if (hit) return hit;
+  const data = await map.def.loadX3();
+  const hi = buildHiMap(map, decodeMask(data), data.MASK_W, data.MASK_H);
+  cache.set(map.def.id, hi);
+  return hi;
 }
 
-export function getHiMap(map: GameMap): HiMap {
-  if (cache) return cache;
+function buildHiMap(map: GameMap, mask: Uint8Array, MW: number, MH: number): HiMap {
   const W = map.W * K, H = map.H * K;
-  if (W !== MASK_W || H !== MASK_H) throw new Error('hi mask size mismatch');
-  const mask = decodeMask();
+  if (W !== MW || H !== MH) throw new Error('hi mask size mismatch');
+  const project = projector(map.def);
 
   // 고도: 계산 격자 고도를 부드럽게 보간 + 잔무늬
   const ew = map.W, eh = map.H, elev = map.elev;
@@ -101,7 +97,7 @@ export function getHiMap(map: GameMap): HiMap {
   // 강: 게임 계산과 같은 위치를 매끈한 선으로
   g.lineCap = 'round';
   g.lineJoin = 'round';
-  for (const river of RIVERS) {
+  for (const river of map.def.rivers) {
     const pts = river.pts.map(([lon, lat]) => project(lon, lat));
     const line: Array<[number, number]> = [];
     for (let k = 0; k + 1 < pts.length; k++) {
@@ -122,6 +118,5 @@ export function getHiMap(map: GameMap): HiMap {
     }
   }
 
-  cache = { W, H, mask, base: canvas };
-  return cache;
+  return { W, H, mask, base: canvas };
 }

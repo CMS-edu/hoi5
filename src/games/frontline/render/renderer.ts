@@ -1,7 +1,7 @@
 // Canvas2D 렌더러: 영토(픽셀 단위) + 병사 + 사격 효과 + 라벨.
 import { STATS, UnitType } from '../sim/constants';
 import type { Division, World } from '../sim/world';
-import { K, getHiMap, type HiMap } from './terrain';
+import { K, type HiMap } from './terrain';
 
 export interface Camera { x: number; y: number; zoom: number; }
 
@@ -37,22 +37,31 @@ export class Renderer {
   w = 0;
   h = 0;
 
-  constructor(private world: World, public canvas: HTMLCanvasElement) {
+  constructor(private world: World, public canvas: HTMLCanvasElement, hi: HiMap) {
     this.ctx = canvas.getContext('2d')!;
-    this.hi = getHiMap(world.map);
+    this.hi = hi;
     this.ov = document.createElement('canvas');
-    this.ov.width = this.hi.W;
-    this.ov.height = this.hi.H;
     this.octx = this.ov.getContext('2d')!;
-    this.img = this.octx.createImageData(this.hi.W, this.hi.H);
-    this.hiOwner = new Int8Array(this.hi.W * this.hi.H).fill(-1);
-    this.bw = Math.ceil(world.W / BS);
-    this.blocks = new Uint8Array(this.bw * Math.ceil(world.H / BS));
-    this.repaintAll();
+    this.img = this.octx.createImageData(1, 1);
+    this.hiOwner = new Int8Array(1);
+    this.bw = 1;
+    this.blocks = new Uint8Array(1);
+    this.setWorld(world, hi);
   }
 
-  setWorld(world: World) {
+  /** 새 판 시작. 지도가 바뀌면 고해상도 레이어도 새로 만든다 */
+  setWorld(world: World, hi: HiMap = this.hi) {
     this.world = world;
+    if (hi !== this.hi || this.ov.width !== hi.W) {
+      this.hi = hi;
+      this.ov.width = hi.W;
+      this.ov.height = hi.H;
+      this.img = this.octx.createImageData(hi.W, hi.H);
+      this.hiOwner = new Int8Array(hi.W * hi.H).fill(-1);
+      this.bw = Math.ceil(world.W / BS);
+      this.blocks = new Uint8Array(this.bw * Math.ceil(world.H / BS));
+      this.blockList.length = 0;
+    }
     this.repaintAll();
   }
 

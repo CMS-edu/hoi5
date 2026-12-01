@@ -18,7 +18,7 @@ export type GameCommand =
   | { c: 'rally'; x: number; y: number }
   | { c: 'auto'; on: boolean };
 
-export interface RoomSettings { difficulty: Difficulty; speed: number; }
+export interface RoomSettings { difficulty: Difficulty; speed: number; map: string; }
 
 export interface LobbyPlayer { id: string; name: string; slot: number; ready: boolean; host: boolean; }
 
@@ -33,6 +33,7 @@ export interface LobbyState {
 
 export interface GameInit {
   seed: number;
+  mapId: string;
   humans: Array<{ slot: number; name: string }>;
   commanderIds: string[];
   difficulty: Difficulty;

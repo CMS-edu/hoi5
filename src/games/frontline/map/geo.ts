@@ -1,14 +1,4 @@
-// 지리 데이터: 투영, 도시, 산맥, 강. 좌표는 (경도, 위도).
-// 격자 크기·범위는 scripts/build-korea-mask.mjs 와 같아야 한다.
-
-export const MAP_W = 420;
-export const MAP_H = 780;
-const LON0 = 124.0, LON1 = 131.0, LAT0 = 33.0, LAT1 = 43.1;
-
-export const project = (lon: number, lat: number): [number, number] => [
-  ((lon - LON0) / (LON1 - LON0)) * MAP_W,
-  ((LAT1 - lat) / (LAT1 - LAT0)) * MAP_H,
-];
+// 한반도 지도 데이터: 도시, 산맥, 강. 좌표는 (경도, 위도). 다른 지도는 maps.ts 에 있다.
 
 export interface CityDef {
   name: string;

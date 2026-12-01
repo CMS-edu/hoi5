@@ -1,5 +1,4 @@
-// 자동 생성 파일 — scripts/build-korea-mask.mjs (MASK_K=3, 화면 표시용)
-// 원본: Natural Earth 1:10m (public domain), via world-atlas
+// 자동 생성 파일 — scripts/build-masks.mjs (원본: Natural Earth 1:10m, public domain)
 export const MASK_W = 1260;
 export const MASK_H = 2340;
 export const MASK_RLE_B64 =

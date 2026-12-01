@@ -1,0 +1,6 @@
+{
+  "korea":   { "W": 420, "H": 780, "lon0": 124.0, "lon1": 131.0, "lat0": 33.0, "lat1": 43.1, "playable": ["South Korea", "North Korea"] },
+  "eastasia": { "W": 560, "H": 540, "lon0": 96.0, "lon1": 146.0, "lat0": 14.0, "lat1": 54.0, "playable": "all" },
+  "europe":  { "W": 640, "H": 500, "lon0": -11.0, "lon1": 41.0, "lat0": 35.0, "lat1": 62.0, "playable": "all" },
+  "world":   { "W": 980, "H": 370, "lon0": -170.0, "lon1": 180.0, "lat0": -56.0, "lat1": 76.0, "playable": "all" }
+}

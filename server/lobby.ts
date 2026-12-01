@@ -1,7 +1,8 @@
 // 매칭 대기열 · 방(로비) · 게임 진행
 import type { WebSocket } from 'ws';
 import { TEACHERS } from '../src/data/teachers';
-import { CITY_DEFS } from '../src/games/frontline/map/geo';
+import { MAPS, mapById } from '../src/games/frontline/map/maps';
+import { loadMap } from '../src/games/frontline/map/mapgen';
 import { DIFFICULTY, type Difficulty } from '../src/games/frontline/sim/constants';
 import { applyCommand } from '../src/games/frontline/sim/commands';
 import { pickCommanders } from '../src/games/frontline/sim/flavor';
@@ -9,7 +10,7 @@ import { buildCommon, snapFor, type SnapClient } from '../src/games/frontline/si
 import { World } from '../src/games/frontline/sim/world';
 import type { ClientMsg, GameInit, LobbyState, RoomSettings, ServerMsg } from '../src/net/protocol';
 
-const SLOTS = CITY_DEFS.filter((c) => c.capital).length; // 8
+const SLOTS = 8; // 지도마다 수도 8곳
 const LOBBY_SECONDS = 45;
 const MAX_ROOMS = 20;
 
@@ -42,7 +43,7 @@ class Room {
   id = uid('r');
   phase: 'lobby' | 'game' | 'ended' = 'lobby';
   players: Conn[] = [];
-  settings: RoomSettings = { difficulty: 'normal', speed: 2 };
+  settings: RoomSettings = { difficulty: 'normal', speed: 2, map: 'korea' };
   deadline = Date.now() + LOBBY_SECONDS * 1000;
   world: World | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -97,6 +98,8 @@ class Room {
         if (d && d in DIFFICULTY) this.settings.difficulty = d as Difficulty;
         const sp = Number(msg.settings?.speed);
         if ([1, 2, 3].includes(sp)) this.settings.speed = sp;
+        const m = msg.settings?.map;
+        if (typeof m === 'string' && MAPS.some((x) => x.id === m)) this.settings.map = m;
       }
       this.sendLobby();
     } else if (this.phase === 'game' && this.world && msg.t === 'cmd' && msg.cmd && typeof msg.cmd === 'object') {
@@ -129,13 +132,16 @@ class Room {
       return;
     }
     const allReady = this.players.every((p) => p.ready);
-    if (allReady || Date.now() >= this.deadline) { this.start(); return; }
+    if (allReady || Date.now() >= this.deadline) { this.start().catch((e) => { console.error(e); this.close(); }); return; }
     this.sendLobby();
   }
 
-  private start() {
+  private async start() {
     if (this.timer) clearInterval(this.timer);
+    this.timer = null;
     this.phase = 'game';
+    const map = await loadMap(mapById(this.settings.map).id);
+    if (!this.players.length) { this.close(); return; }
     // 고르지 않은 사람은 남은 자리 중 무작위
     const free = Array.from({ length: SLOTS }, (_, i) => i).filter((i) => !this.players.some((p) => p.slot === i));
     for (const p of this.players) {
@@ -146,14 +152,14 @@ class Room {
     const seed = (Math.random() * 2 ** 31) | 0;
     const humans = this.players.map((p) => ({ slot: p.slot, name: p.name }));
     this.world = new World({
-      seed, playerSlot: humans[0].slot, playerName: humans[0].name, humans,
+      seed, map, playerSlot: humans[0].slot, playerName: humans[0].name, humans,
       difficulty: this.settings.difficulty, commanders,
     });
     this.world.logTiles = true;
     this.world.pushEvent(`🎺 멀티플레이 전쟁 시작! 참가자 ${humans.map((h) => h.name).join(', ')}`, 'player');
     for (const p of this.players) {
       const init: GameInit = {
-        seed, humans, commanderIds: commanders.map((t) => t.id), difficulty: this.settings.difficulty,
+        seed, mapId: map.def.id, humans, commanderIds: commanders.map((t) => t.id), difficulty: this.settings.difficulty,
         speed: this.settings.speed, you: p.slot,
       };
       p.snap = { me: p.slot, needFull: true };

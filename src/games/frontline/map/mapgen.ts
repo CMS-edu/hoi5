@@ -1,6 +1,5 @@
 // 지도 생성: 해안선 마스크 → 고도 · 강 · 이동속도 · 방어 보너스 · 도시 · 내비게이션 격자.
-import { MASK_RLE_B64, MASK_H, MASK_W } from './korea-mask';
-import { CITY_DEFS, MAP_H, MAP_W, RIDGES, RIVERS, project } from './geo';
+import { decodeMask, mapById, projector, type MapDef, type MaskData } from './maps';
 import { valueNoise } from '../sim/util';
 
 export const enum Kind { Sea = 0, Land = 1, Foreign = 2, River = 3 }
@@ -15,6 +14,7 @@ export interface MapCity {
 }
 
 export interface GameMap {
+  def: MapDef;
   W: number;
   H: number;
   kind: Uint8Array;
@@ -38,19 +38,6 @@ export interface NavGrid {
 
 export const isPlayable = (k: number) => k === Kind.Land || k === Kind.River;
 
-function decodeMask(): Uint8Array {
-  if (MASK_W !== MAP_W || MASK_H !== MAP_H) throw new Error('mask size mismatch');
-  const bin = atob(MASK_RLE_B64);
-  const out = new Uint8Array(MAP_W * MAP_H);
-  let o = 0;
-  for (let i = 0; i < bin.length; i += 2) {
-    const v = bin.charCodeAt(i), n = bin.charCodeAt(i + 1);
-    out.fill(v, o, o + n);
-    o += n;
-  }
-  return out;
-}
-
 function distToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number) {
   const dx = bx - ax, dy = by - ay;
   const l2 = dx * dx + dy * dy;
@@ -66,13 +53,27 @@ export const NAV_SEA = 0.28;
 export const MOUNTAIN_ELEV = 150;
 export const HILL_ELEV = 105;
 
-export function generateMap(): GameMap {
-  const W = MAP_W, H = MAP_H, N = W * H;
-  const kind = decodeMask();
+const cache = new Map<string, GameMap>();
+
+/** 지도 데이터를 내려받아 게임 지도를 만든다 (지도별로 한 번만) */
+export async function loadMap(id: string): Promise<GameMap> {
+  const def = mapById(id);
+  const hit = cache.get(def.id);
+  if (hit) return hit;
+  const map = generateMap(def, await def.loadX1());
+  cache.set(def.id, map);
+  return map;
+}
+
+export function generateMap(def: MapDef, mask: MaskData): GameMap {
+  const W = def.W, H = def.H, N = W * H;
+  if (mask.MASK_W !== W || mask.MASK_H !== H) throw new Error(`mask size mismatch: ${def.id}`);
+  const project = projector(def);
+  const kind = decodeMask(mask);
   const elev = new Uint8Array(N);
 
   // ── 고도: 산맥 능선 + 노이즈 ──
-  const ridges = RIDGES.map((r) => ({ ...r, tp: r.pts.map(([lon, lat]) => project(lon, lat)) }));
+  const ridges = def.ridges.map((r) => ({ ...r, tp: r.pts.map(([lon, lat]) => project(lon, lat)) }));
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const i = y * W + x;
@@ -96,7 +97,7 @@ export function generateMap(): GameMap {
   }
 
   // ── 강 ──
-  for (const river of RIVERS) {
+  for (const river of def.rivers) {
     const pts = river.pts.map(([lon, lat]) => project(lon, lat));
     for (let k = 0; k + 1 < pts.length; k++) {
       const [ax, ay] = pts[k], [bx, by] = pts[k + 1];
@@ -132,11 +133,11 @@ export function generateMap(): GameMap {
   }
 
   // ── 도시 (가장 가까운 육지 타일로 스냅) ──
-  const cities: MapCity[] = CITY_DEFS.map((c, id) => {
+  const cities: MapCity[] = def.cities.map((c, id) => {
     const [px, py] = project(c.lon, c.lat);
     let best = -1, bestD = Infinity;
-    for (let dy = -12; dy <= 12; dy++) {
-      for (let dx = -12; dx <= 12; dx++) {
+    for (let dy = -20; dy <= 20; dy++) {
+      for (let dx = -20; dx <= 20; dx++) {
         const x = Math.round(px) + dx, y = Math.round(py) + dy;
         if (x < 0 || y < 0 || x >= W || y >= H) continue;
         const i = y * W + x;
@@ -174,5 +175,5 @@ export function generateMap(): GameMap {
     }
   }
 
-  return { W, H, kind, elev, speed, defense, cities, landCount, nav: { size: S, W: NW, H: NH, speed: navSpeed } };
+  return { def, W, H, kind, elev, speed, defense, cities, landCount, nav: { size: S, W: NW, H: NH, speed: navSpeed } };
 }
