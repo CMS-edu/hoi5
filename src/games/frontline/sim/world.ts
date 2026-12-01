@@ -52,7 +52,7 @@ export interface Nation {
   rally: { x: number; y: number } | null;
   /** 사람 플레이어: 자동 생산 */
   autoProduce: boolean;
-  /** 시작 보너스 단계 (이웃이 많거나 영토가 작을수록 큼, 0~3) */
+  /** 시작 보너스 단계 (이웃이 많거나 영토가 작을수록 큼, -1~3. -1은 너무 큰 나라의 페널티) */
   bonus: number;
   fallenAt: number;
 }
@@ -296,7 +296,7 @@ export class World {
     for (const n of this.nations) {
       const neighbors = this.nations.filter((o) => o !== n && this.borderLen[n.id][o.id] > 4).length;
       const share = n.tiles / this.map.landCount;
-      n.bonus = Math.max(0, Math.min(3, neighbors - 2 + (share < 0.08 ? 1 : 0) - (share > 0.2 ? 2 : 0)));
+      n.bonus = Math.max(-1, Math.min(3, neighbors - 2 + (share < 0.08 ? 1 : 0) - (share > 0.2 ? 3 : 0)));
       n.money += BONUS.money * n.bonus;
       n.manpower += BONUS.manpower * n.bonus;
       n.incomeMult *= 1 + BONUS.income * n.bonus;
@@ -309,7 +309,7 @@ export class World {
       const cap = this.cities[n.capital];
       const extra = [UnitType.Infantry, UnitType.Artillery, UnitType.Infantry, UnitType.Armor, UnitType.Infantry, UnitType.Infantry,
         UnitType.Artillery, UnitType.Infantry, UnitType.Armor];
-      const start = [UnitType.Infantry, UnitType.Infantry, UnitType.Infantry, UnitType.Armor, UnitType.Artillery, ...extra.slice(0, n.bonus * BONUS.divisions)];
+      const start = [UnitType.Infantry, UnitType.Infantry, UnitType.Infantry, UnitType.Armor, UnitType.Artillery, ...extra.slice(0, Math.max(0, n.bonus) * BONUS.divisions)];
       start.forEach((t, k) => {
         const a = (k / start.length) * Math.PI * 2;
         this.spawnDivision(n.id, t, cap.x + Math.cos(a) * 6, cap.y + Math.sin(a) * 6);

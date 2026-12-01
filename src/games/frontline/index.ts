@@ -140,7 +140,7 @@ const HTML = `
       <li><b>자동 전선 배치</b>: 시작 부대와 새 부대는 적과 맞닿은 국경 중 가장 얇은 곳으로 갑니다. 직접 이동·정지 명령을 내린 부대는 자동 배치에서 빠져요 (F로 다시 전선 배치).</li>
       <li><b>생산</b>: 새 부대는 보급이 닿는 내 도시 중 목적지(가장 얇은 전선 또는 🚩집결지)에서 가장 가까운 도시에서 나옵니다. 하단의 "신규 부대" 버튼으로 전선 보강 / 집결지 / 대기를 고르세요.</li>
       <li>시간 제한 없음 — <b>마지막 한 나라</b>가 남으면 끝. 빨리 통일할수록 보너스 점수.</li>
-      <li><b>시작 보너스 ★</b>: 이웃이 많거나 영토가 작은 나라는 ★마다 부대 3개 · 💰200 · 인력 25 · 수입 +15% · 수도 수비대 +40%를 더 받고 시작해요.</li>
+      <li><b>시작 보너스 ★</b>: 이웃이 많거나 영토가 작은 나라는 ★마다 부대 3개 · 💰200 · 인력 25 · 수입 +15% · 수도 수비대 +40%를 더 받고 시작해요. 처음부터 너무 큰 나라(▼)는 반대로 수입·수비대가 줄어요.</li>
       <li><b>대국 페널티</b>: 영토가 한반도의 20%를 넘으면 영토 수입이 점점 줄어요 (최저 50%). 혼자 독주하기 어려워요.</li>
       <li><b>공세</b>를 켜면 전선 근처 적 도시(수도 우선)를 목표로 잡아 절반은 도시를 포위하고 절반은 전선을 밀어요. 목표는 지도에 🎯 과녁으로 보여요.</li>
     </ul>
@@ -226,7 +226,7 @@ class Game {
         <span class="sw" style="background:${n.css}"></span>
         <span class="cap">${esc(w.cities[n.capital].name)}</span>
         <span class="who">${n.isPlayer ? '👉 학생회 (나)' : `${esc(n.name)} · ${esc(n.commanderName)}`}</span>
-        <span class="size">${((n.tiles / w.map.landCount) * 100).toFixed(0)}% · ${this.neighborTag(n.id)}${n.bonus ? ` · <b class="ok">보너스 ${'★'.repeat(n.bonus)}</b>` : ''}</span>
+        <span class="size">${((n.tiles / w.map.landCount) * 100).toFixed(0)}% · ${this.neighborTag(n.id)}${n.bonus > 0 ? ` · <b class="ok">보너스 ${'★'.repeat(n.bonus)}</b>` : n.bonus < 0 ? ' · <b class="warn">대국 ▼</b>' : ''}</span>
       </button>`).join('');
     this.el.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((b) => b.classList.toggle('on', b.dataset.diff === this.diff));
   }
