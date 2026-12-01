@@ -56,17 +56,25 @@ export const COUNTER_OF: Record<UnitType, UnitType> = {
   [UnitType.Artillery]: UnitType.Infantry,
 };
 
-export const GAME_LENGTH = 600; // 10분
+/** 바다(상륙정) 이동 속도, 칸/초 — 병종 무관 */
+export const SEA_SPEED = 2.6;
+/** 바다 위에서는 사격 불가, 받는 피해 ×1.5 */
+export const SEA_DAMAGE_TAKEN = 1.5;
 export const TICK = 1 / 20;
 
 export const ECONOMY = {
   startMoney: 250,
   startManpower: 40,
-  moneyPerTile: 0.0009,
-  moneyPerCity: 1.2,
+  /** 영토 1,000칸당 초당 1 */
+  moneyPerTile: 0.001,
+  /** 도시 1곳당 초당 1.5 */
+  moneyPerCity: 1.5,
+  /** 수도 보유 시 초당 3 */
   moneyCapital: 3,
-  manpowerPerTile: 0.00018,
-  manpowerPerCity: 0.2,
+  /** 도시 점령 시 한 번 약탈 */
+  cityPlunder: 100,
+  manpowerPerTile: 0.0002,
+  manpowerPerCity: 0.25,
   manpowerCapital: 0.6,
   reinforceInterval: 2.5,
 };

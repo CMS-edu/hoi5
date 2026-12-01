@@ -60,6 +60,9 @@ function distToSegment(px: number, py: number, ax: number, ay: number, bx: numbe
   return Math.sqrt(x * x + y * y);
 }
 
+/** 내비 격자에서 바다 칸의 속도 (작을수록 바다를 피함) */
+export const NAV_SEA = 0.28;
+
 export const MOUNTAIN_ELEV = 150;
 export const HILL_ELEV = 105;
 
@@ -158,14 +161,16 @@ export function generateMap(): GameMap {
   const navSpeed = new Float32Array(NW * NH);
   for (let cy = 0; cy < NH; cy++) {
     for (let cx = 0; cx < NW; cx++) {
-      let sum = 0, cnt = 0;
+      let sum = 0, cnt = 0, sea = 0;
       for (let dy = 0; dy < S; dy++) for (let dx = 0; dx < S; dx++) {
         const x = cx * S + dx, y = cy * S + dy;
         if (x >= W || y >= H) continue;
         const sp = speed[y * W + x];
         if (sp > 0) { sum += sp; cnt++; }
+        else if (kind[y * W + x] === Kind.Sea) sea++;
       }
-      navSpeed[cy * NW + cx] = cnt >= 4 ? sum / cnt : 0;
+      // 바다 칸은 상륙정으로 지나갈 수 있지만 비용이 크다 (육로를 우선)
+      navSpeed[cy * NW + cx] = cnt >= 4 ? sum / cnt : sea >= 5 ? NAV_SEA : 0;
     }
   }
 

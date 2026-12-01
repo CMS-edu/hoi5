@@ -117,10 +117,24 @@ export class Pathfinder {
     return slow <= 2;
   }
 
-  /** 타일 단위 통행 가능 여부 */
+  /** 육지(한반도) 통행 가능 여부 */
   passable(x: number, y: number): boolean {
     const xi = x | 0, yi = y | 0;
     if (xi < 0 || yi < 0 || xi >= this.map.W || yi >= this.map.H) return false;
     return this.map.speed[yi * this.map.W + xi] > 0;
+  }
+
+  /** 바다 포함 이동 가능 여부 (상륙정). 외국 땅만 불가 */
+  travelable(x: number, y: number): boolean {
+    const xi = x | 0, yi = y | 0;
+    if (xi < 1 || yi < 1 || xi >= this.map.W - 1 || yi >= this.map.H - 1) return false;
+    const i = yi * this.map.W + xi;
+    return this.map.speed[i] > 0 || this.map.kind[i] === 0;
+  }
+
+  isSea(x: number, y: number): boolean {
+    const xi = x | 0, yi = y | 0;
+    if (xi < 0 || yi < 0 || xi >= this.map.W || yi >= this.map.H) return false;
+    return this.map.kind[yi * this.map.W + xi] === 0;
   }
 }

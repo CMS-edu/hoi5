@@ -181,3 +181,17 @@
 .fl-prop .row { display: flex; gap: 6px; margin-top: 6px; }
 .fl-prop .row button { flex: 1; }
 .fl-ev.betray { color: #ff9bd0; font-weight: 700; }
+
+/* ── 수입 내역 ── */
+.fl-econ { position: relative; cursor: help; }
+.fl-econ-q { color: var(--muted); font-size: 12px; }
+.fl-econ-pop {
+  display: none; position: absolute; top: calc(100% + 10px); left: -8px; z-index: 6; width: 280px;
+  padding: 10px 12px; border-radius: 10px; font-size: 12px; line-height: 1.6;
+  background: rgba(8, 12, 26, .96); border: 1px solid rgba(120, 140, 210, .45); box-shadow: 0 10px 30px rgba(0,0,0,.45);
+}
+.fl-econ:hover .fl-econ-pop { display: block; }
+.fl-econ-pop .r { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+.fl-econ-pop .r span:last-child { color: var(--ok); font-weight: 700; }
+.fl-econ-pop .tot { border-top: 1px solid var(--line); margin: 2px 0 8px; padding-top: 2px; font-weight: 800; }
+.fl-cmds { grid-template-columns: 1fr 1fr 1fr; }

@@ -227,6 +227,14 @@ export class Renderer {
       const [sx, sy] = this.toScreen(s.x, s.y);
       const n = world.nations[s.nation];
       const sel = st.selected.has(s.div);
+      if (world.map.kind[(s.y | 0) * world.W + (s.x | 0)] === 0) {
+        // 상륙정
+        const r = Math.max(3.5, unit * 1.3);
+        ctx.fillStyle = '#5b4632';
+        ctx.beginPath();
+        ctx.moveTo(sx - r, sy); ctx.lineTo(sx + r, sy); ctx.lineTo(sx + r * 0.6, sy + r * 0.6); ctx.lineTo(sx - r * 0.6, sy + r * 0.6);
+        ctx.closePath(); ctx.fill();
+      }
       ctx.fillStyle = n.css;
       ctx.strokeStyle = sel ? '#fff' : 'rgba(0,0,0,.75)';
       ctx.lineWidth = sel ? 1.5 : 1;
@@ -320,6 +328,15 @@ export class Renderer {
         const sub = n.isPlayer ? `👑 지휘관 ${n.commanderName} (나)` : `지휘관 ${n.commanderName}`;
         this.label(sub, sx, sy + size * 0.85, 'rgba(255,255,255,.85)', 0.85);
       }
+    }
+
+    // 집결지
+    if (world.rally && world.deployMode === 'rally') {
+      const [sx, sy] = this.toScreen(world.rally.x, world.rally.y);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx, sy - 18); ctx.stroke();
+      ctx.fillStyle = world.player.css;
+      ctx.beginPath(); ctx.moveTo(sx, sy - 18); ctx.lineTo(sx + 12, sy - 14); ctx.lineTo(sx, sy - 10); ctx.closePath(); ctx.fill();
     }
 
     // 이동 명령 마커

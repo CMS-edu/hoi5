@@ -2,7 +2,7 @@
 import './frontline.css';
 import type { GameContext, GameModule } from '../../shared/games';
 import { TEACHERS, type Teacher } from '../../data/teachers';
-import { DIFFICULTY, GAME_LENGTH, STATS, TICK, UNIT_TYPES, UnitType, type Difficulty } from './sim/constants';
+import { DIFFICULTY, ECONOMY, STATS, TICK, UNIT_TYPES, UnitType, type Difficulty } from './sim/constants';
 import { World, type Division, type Nation } from './sim/world';
 import { Renderer, type DrawState } from './render/renderer';
 
@@ -16,16 +16,19 @@ const HTML = `
 
   <div class="fl-top hidden">
     <div class="fl-nation"><span class="sw"></span><b class="nm"></b></div>
-    <div class="fl-stat" title="돈 (초당 수입)">💰 <b data-k="money"></b> <small data-k="moneyRate"></small></div>
-    <div class="fl-stat" title="인력 (초당)">👥 <b data-k="mp"></b> <small data-k="mpRate"></small></div>
+    <div class="fl-stat fl-econ">💰 <b data-k="money"></b> <small data-k="moneyRate"></small>
+      👥 <b data-k="mp"></b> <small data-k="mpRate"></small> <span class="fl-econ-q">ⓘ</span>
+      <div class="fl-econ-pop"></div>
+    </div>
     <div class="fl-stat" title="영토 비율">🗺️ <b data-k="land"></b></div>
     <div class="fl-stat" title="도시 수 (도시 3개마다 생산 속도 증가)">🏙️ <b data-k="cities"></b></div>
-    <div class="fl-stat fl-timer" title="남은 시간">⏱ <b data-k="time"></b></div>
+    <div class="fl-stat fl-timer" title="경과 시간 (제한 없음: 모두 정복할 때까지)">⏱ <b data-k="time"></b></div>
     <div class="fl-speed">
       <button data-speed="0" title="일시정지 (Space)">⏸</button>
       <button data-speed="1">1×</button>
       <button data-speed="2">2×</button>
       <button data-speed="3">3×</button>
+      <button data-speed="5">5×</button>
     </div>
     <button class="fl-help-btn" title="조작법">?</button>
   </div>
@@ -61,6 +64,8 @@ const HTML = `
         <button data-cmd="offense" title="선택한 부대의 전선을 공세/방어로 전환">⚔️ 공세 전환 <kbd>G</kbd></button>
         <button data-cmd="hold" title="제자리 정지 (5초 후 참호 +15%)">✋ 정지 <kbd>H</kbd></button>
         <button data-cmd="all" title="모든 부대 선택">전체 선택 <kbd>Q</kbd></button>
+        <button data-cmd="deploy" class="fl-deploy" title="새로 생산된 부대를 어디로 보낼지">신규 부대: <b></b></button>
+        <button data-cmd="rally" title="집결지를 찍으면 그 근처 도시에서 생산되고 집결지로 이동">🚩 집결지 <kbd>R</kbd></button>
       </div>
     </div>
   </div>
@@ -69,7 +74,7 @@ const HTML = `
     <div class="fl-panel">
       <div class="fl-kicker">실시간 국가 운영 전략</div>
       <h1>🗺️ 한반도 전선</h1>
-      <p class="fl-desc">당신은 <b>학생회</b>! 8곳 중 시작 지역을 골라 10분 안에 한반도를 차지하세요. 나머지 7개 나라는 <b>교과</b>이고, 각 교과 선생님이 지휘관입니다.</p>
+      <p class="fl-desc">당신은 <b>학생회</b>! 8곳 중 시작 지역을 골라 <b>모든 나라를 정복</b>하세요 (시간 제한 없음). 나머지 7개 나라는 <b>교과</b>이고, 각 교과 선생님이 지휘관입니다.</p>
       <h3>시작 지역</h3>
       <div class="fl-slots"></div>
       <h3>난이도</h3>
@@ -100,6 +105,8 @@ const HTML = `
       <tr><td>순위표 클릭 / 빈 땅 클릭</td><td>외교 창: 동맹 제안 · 파기</td></tr>
       <tr><td>1 · 2 · 3</td><td>보병 · 기갑 · 포병 생산</td></tr>
       <tr><td>휠 / WASD · 방향키 / 가운데 버튼 드래그</td><td>확대·축소 / 화면 이동</td></tr>
+      <tr><td>R → 지도 클릭</td><td>🚩 집결지 설정 (신규 부대가 그곳으로)</td></tr>
+      <tr><td>바다 우클릭</td><td>상륙 작전</td></tr>
       <tr><td>Space</td><td>일시정지</td></tr>
     </table>
     <h3>규칙</h3>
@@ -110,7 +117,16 @@ const HTML = `
       <li>도시와 연결이 끊긴 땅(포위)의 부대는 공격력 −30%, 보충 불가.</li>
       <li>산지: 이동 느림, 방어 +30% · 강: 이동 느림, 강 위에서 공격 −25%.</li>
       <li><b>동맹</b>: 동맹끼리는 싸우지 않고 땅도 빼앗지 않습니다. 언제든 파기할 수 있지만, 파기하면 45초간 재동맹 불가 + 상대가 원한을 품어요. AI도 강해지면 배신합니다!</li>
-      <li>10분이 지나면 점수(영토 + 도시) 1위가 승리합니다.</li>
+      <li><b>상륙</b>: 바다를 우클릭하면 상륙정으로 바다를 건너요. 바다 위에서는 사격 불가 · 받는 피해 1.5배. 적 해안에 닿으면 내 땅과 떨어져 있어도 교두보를 점령합니다.</li>
+      <li><b>생산</b>: 새 부대는 보급이 닿는 내 도시 중 목적지(가장 얇은 전선 또는 🚩집결지)에서 가장 가까운 도시에서 나옵니다. 하단의 "신규 부대" 버튼으로 전선 보강 / 집결지 / 대기를 고르세요.</li>
+      <li>시간 제한 없음 — <b>마지막 한 나라</b>가 남으면 끝. 빨리 통일할수록 보너스 점수.</li>
+    </ul>
+    <h3>💰 돈 버는 법</h3>
+    <ul>
+      <li>영토 <b>1,000칸당 초당 💰${ECONOMY.moneyPerTile * 1000}</b> · 도시 <b>1곳당 초당 💰${ECONOMY.moneyPerCity}</b> · 수도 보유 <b>초당 💰${ECONOMY.moneyCapital}</b></li>
+      <li>도시를 점령하면 한 번에 <b>💰${ECONOMY.cityPlunder} 약탈</b>, 나라를 멸망시키면 그 나라 돈의 절반을 가져와요.</li>
+      <li>인력: 영토 1,000칸당 ${ECONOMY.manpowerPerTile * 1000} · 도시당 ${ECONOMY.manpowerPerCity} · 수도 ${ECONOMY.manpowerCapital} (초당)</li>
+      <li>돈은 부대 생산과 병사 보충(병사 1명당 비용의 60%)에 쓰여요. 상단 💰 위에 마우스를 올리면 내역이 보여요.</li>
     </ul>
     <button class="primary fl-help-close">닫기</button>
   </div></div>
@@ -122,6 +138,7 @@ class Game {
   private renderer!: Renderer;
   private commanders: Teacher[] = [];
   private focusNation = -1;
+  private rallyMode = false;
   private slot = 1; // 기본: 대전 (우리 학교!)
   private diff: Difficulty = 'normal';
   private started = false;
@@ -255,6 +272,21 @@ class Game {
   private command(cmd: string) {
     if (!this.started || this.world.over) return;
     const sel = this.selectedList();
+    if (cmd === 'deploy') {
+      const order = ['front', 'rally', 'hold'] as const;
+      const w = this.world;
+      let next = order[(order.indexOf(w.deployMode) + 1) % 3];
+      if (next === 'rally' && !w.rally) { this.rallyMode = true; this.flashBanner('🚩 집결지를 지도에서 클릭하세요'); }
+      w.deployMode = next;
+      this.updateHud();
+      return;
+    }
+    if (cmd === 'rally') {
+      this.rallyMode = true;
+      this.draw.frontMode = false;
+      this.flashBanner('🚩 집결지를 지도에서 클릭하세요 (Esc 취소)', 4000);
+      return;
+    }
     if (cmd === 'all') {
       this.draw.selected = new Set(this.world.divisionsOf(this.world.playerId));
     } else if (cmd === 'front') {
@@ -355,6 +387,15 @@ class Game {
       const box = this.draw.box;
       this.draw.box = null;
       if (!this.started || this.world.over) return;
+      if (this.rallyMode && !box) {
+        this.rallyMode = false;
+        const [wx, wy] = this.renderer.toWorld(x, y);
+        if (!this.world.nav.passable(wx, wy)) return this.flashBanner('집결지는 육지에 찍어야 해요');
+        this.world.rally = { x: wx, y: wy };
+        this.world.deployMode = 'rally';
+        this.flashBanner('🚩 집결지 설정 — 새 부대가 근처 도시에서 생산되어 이곳으로 이동해요');
+        return;
+      }
       if (this.draw.frontMode && !box) {
         this.draw.frontMode = false;
         const [wx, wy] = this.renderer.toWorld(x, y);
@@ -381,8 +422,9 @@ class Game {
       else if (k === 'g') this.command('offense');
       else if (k === 'h') this.command('hold');
       else if (k === 'q') this.command('all');
-      else if (k === 'escape') { this.draw.frontMode = false; this.draw.selected.clear(); this.$('.fl-help').classList.add('hidden'); }
-      else if (k === '+' || k === '=') this.setSpeed(Math.min(3, this.speed + 1));
+      else if (k === 'r') this.command('rally');
+      else if (k === 'escape') { this.draw.frontMode = false; this.rallyMode = false; this.draw.selected.clear(); this.$('.fl-help').classList.add('hidden'); }
+      else if (k === '+' || k === '=') this.setSpeed(Math.min(5, this.speed + 1));
       else if (k === '-') this.setSpeed(Math.max(0, this.speed - 1));
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) e.preventDefault();
     });
@@ -604,8 +646,25 @@ class Game {
     set('mpRate', `+${p.manpowerRate.toFixed(1)}/s`);
     set('land', `${((p.tiles / w.map.landCount) * 100).toFixed(1)}%`);
     set('cities', `${p.cities} (생산 ×${w.productionLines(p)})`);
-    set('time', fmtTime(Math.max(0, GAME_LENGTH - w.time)));
-    this.$('.fl-timer').classList.toggle('urgent', GAME_LENGTH - w.time < 60);
+    set('time', fmtTime(w.time));
+    // 수입 내역
+    const inc = w.income(p);
+    const m = (v: number) => v.toFixed(1);
+    this.$('.fl-econ-pop').innerHTML = `
+      <b>💰 돈 수입 (초당)</b>
+      <div class="r"><span>영토 ${inc.tiles.toLocaleString()}칸 × ${ECONOMY.moneyPerTile}</span><span>+${m(inc.moneyTiles)}</span></div>
+      <div class="r"><span>도시 ${inc.cities}곳 × ${ECONOMY.moneyPerCity}</span><span>+${m(inc.moneyCities)}</span></div>
+      <div class="r"><span>수도 ${inc.capital ? '보유' : '❌ 잃음'}</span><span>+${m(inc.moneyCapital)}</span></div>
+      <div class="r tot"><span>합계</span><span>+${m(p.moneyRate)}</span></div>
+      <b>👥 인력 수입 (초당)</b>
+      <div class="r"><span>영토</span><span>+${m(inc.mpTiles)}</span></div>
+      <div class="r"><span>도시</span><span>+${m(inc.mpCities)}</span></div>
+      <div class="r"><span>수도</span><span>+${m(inc.mpCapital)}</span></div>
+      <div class="r tot"><span>합계</span><span>+${m(p.manpowerRate)}</span></div>
+      <div class="dim">도시 점령 시 💰${ECONOMY.cityPlunder} 약탈 · 도시 3곳마다 생산 속도 +1배</div>`;
+    const dm = { front: '🛡️ 전선 보강', rally: '🚩 집결지', hold: '✋ 대기' }[w.deployMode];
+    this.$('.fl-deploy b').textContent = dm;
+    if (this.rallyMode) { const b = this.$('.fl-banner'); b.textContent = '🚩 집결지를 지도에서 클릭하세요 (Esc 취소)'; b.classList.remove('hidden'); }
 
     // 순위
     this.$('.fl-rank').innerHTML = w.ranking().map((n) => `
@@ -686,7 +745,7 @@ class Game {
     const win = w.winner === p.id;
     const title = win ? '🏆 한반도 통일!' : !p.alive ? '💀 멸망했습니다' : `${myRank}위로 종전`;
     const sub = win
-      ? (w.nations.filter((n) => n.alive).length === 1 ? '모든 세력을 무너뜨렸어요!' : '10분 동안 가장 강한 세력이 되었어요!')
+      ? `${fmtTime(w.time)} 만에 한반도를 통일했어요!`
       : !p.alive ? '다음엔 전선을 더 단단히 지켜봐요.' : `1위는 ${rank[0].name}`;
     this.$('.fl-result .fl-panel').innerHTML = `
       <h1>${title}</h1>
