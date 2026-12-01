@@ -288,3 +288,5 @@
   .fl-econ-pop { width: calc(100vw - 40px); }
   .fl-help .fl-panel td:first-child { white-space: normal; }
 }
+.fl .ok { color: var(--ok); }
+.fl-slot.on .size .ok { color: #1f8f5f; }

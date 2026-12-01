@@ -2,7 +2,6 @@
 import { STATS, UnitType } from '../sim/constants';
 import type { Division, World } from '../sim/world';
 import { K, getHiMap, type HiMap } from './terrain';
-import { boatSprite, unitSprite } from './sprites';
 
 export interface Camera { x: number; y: number; zoom: number; }
 
@@ -15,8 +14,10 @@ export interface DrawState {
 }
 
 const BS = 4; // 다시 그리기 블록 크기 (계산 격자 타일)
-/** 병종별 그림 반지름 (타일) */
-const UNIT_R = [0.8, 1.05, 0.95];
+/** 병종별 도형 크기 (타일 단위, 화면에서는 최소·최대 픽셀로 제한) */
+const UNIT_R = [0.6, 0.85, 0.85];
+const UNIT_MIN = [1.8, 2.6, 2.8];
+const UNIT_MAX = [6, 8, 8.5];
 const UNIT_ICON = ['●', '■', '▲'];
 
 export class Renderer {
@@ -227,6 +228,22 @@ export class Renderer {
       }
     }
 
+    // 내 공세 목표 (과녁)
+    for (const f of world.fronts) {
+      if (f.nation !== world.playerId || !f.offensive || !f.objective) continue;
+      const [sx, sy] = this.toScreen(f.objective[0], f.objective[1]);
+      const pulse = 12 + Math.sin(world.time * 5) * 2;
+      ctx.strokeStyle = 'rgba(255,80,60,.95)';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(sx, sy, pulse, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(sx - pulse - 5, sy); ctx.lineTo(sx - pulse + 4, sy);
+      ctx.moveTo(sx + pulse - 4, sy); ctx.lineTo(sx + pulse + 5, sy);
+      ctx.moveTo(sx, sy - pulse - 5); ctx.lineTo(sx, sy - pulse + 4);
+      ctx.moveTo(sx, sy + pulse - 4); ctx.lineTo(sx, sy + pulse + 5);
+      ctx.stroke();
+    }
+
     // 선택된 부대 이동 경로
     ctx.lineWidth = 1.5;
     for (const d of st.selected) {
@@ -269,53 +286,39 @@ export class Renderer {
       }
     }
 
-    // 병사
-    const dpr = this.dpr;
+    // 병사: ● 보병 · ■ 기갑 · ▲ 포병 (나라 색 + 어두운 테두리)
     const hpBars: Array<[number, number, number, number]> = [];
+    const outline = z > 1.4;
     for (const s of world.soldiers) {
       if (!s.alive || !inView(s.x, s.y)) continue;
       const [sx, sy] = this.toScreen(s.x, s.y);
       const n = world.nations[s.nation];
       const sel = st.selected.has(s.div);
-      const rpx = UNIT_R[s.type] * z;
-      const atSea = world.map.kind[(s.y | 0) * world.W + (s.x | 0)] === 0;
-      if (rpx < 2.4) {
-        // 멀리서 볼 때: 단순한 점
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = atSea ? '#e8dcc8' : n.css;
-        ctx.strokeStyle = sel ? '#fff' : 'rgba(0,0,0,.7)';
-        ctx.lineWidth = sel ? 1.5 : 1;
+      const r = Math.min(UNIT_MAX[s.type], Math.max(UNIT_MIN[s.type], UNIT_R[s.type] * z));
+      if (world.map.kind[(s.y | 0) * world.W + (s.x | 0)] === 0) {
+        // 상륙정
+        ctx.fillStyle = '#6b5a44';
         ctx.beginPath();
-        if (s.type === UnitType.Infantry) ctx.arc(sx, sy, 1.8, 0, Math.PI * 2);
-        else if (s.type === UnitType.Armor) ctx.rect(sx - 2.4, sy - 1.8, 4.8, 3.6);
-        else { ctx.moveTo(sx, sy - 2.6); ctx.lineTo(sx + 2.6, sy + 2); ctx.lineTo(sx - 2.6, sy + 2); ctx.closePath(); }
-        ctx.fill();
-        if (sel || z > 1.6) ctx.stroke();
-        continue;
+        ctx.moveTo(sx - r * 1.5, sy - r * 0.3); ctx.lineTo(sx + r * 1.5, sy - r * 0.3);
+        ctx.lineTo(sx + r * 1.1, sy + r * 0.9); ctx.lineTo(sx - r * 1.1, sy + r * 0.9);
+        ctx.closePath(); ctx.fill();
       }
-      // 바라보는 방향: 조준 중인 적, 아니면 부대 진행 방향
-      const tg = s.target && s.target.alive ? s.target : null;
-      const ang = tg ? Math.atan2(tg.y - s.y, tg.x - s.x) : Math.atan2(s.div.fy, s.div.fx);
-      const r = Math.min(26, Math.round(rpx));
-      const k = rpx / r;
-      const cos = Math.cos(ang) * dpr, sin = Math.sin(ang) * dpr;
-      if (sel) {
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.strokeStyle = 'rgba(255,255,255,.95)';
-        ctx.lineWidth = Math.max(1.5, rpx * 0.16);
-        ctx.beginPath(); ctx.arc(sx, sy, rpx * 1.3, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath();
+      if (s.type === UnitType.Infantry) ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      else if (s.type === UnitType.Armor) ctx.rect(sx - r, sy - r * 0.72, r * 2, r * 1.44);
+      else { ctx.moveTo(sx, sy - r * 1.05); ctx.lineTo(sx + r, sy + r * 0.75); ctx.lineTo(sx - r, sy + r * 0.75); ctx.closePath(); }
+      ctx.fillStyle = n.css;
+      ctx.fill();
+      if (sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1.5, r * 0.32); ctx.stroke(); }
+      else if (outline) { ctx.strokeStyle = 'rgba(10,12,20,.85)'; ctx.lineWidth = Math.max(1, r * 0.22); ctx.stroke(); }
+      // 하이라이트 (살짝 입체감)
+      if (r >= 3.5) {
+        ctx.fillStyle = 'rgba(255,255,255,.28)';
+        ctx.beginPath(); ctx.arc(sx - r * 0.25, sy - r * 0.3, r * 0.32, 0, Math.PI * 2); ctx.fill();
       }
-      ctx.setTransform(cos * k, sin * k, -sin * k, cos * k, sx * dpr, sy * dpr);
-      if (atSea) {
-        const b = boatSprite(r, dpr);
-        ctx.drawImage(b, -b.width / 2, -b.height / 2);
-      }
-      const sp = unitSprite(s.type, n.color, r, dpr);
-      ctx.drawImage(sp, -sp.width / 2, -sp.height / 2);
       const hpR = s.hp / STATS[s.type].hp;
-      if (z >= 4 && hpR < 0.99) hpBars.push([sx, sy - rpx * 1.5 - 3, Math.max(8, rpx * 1.6), hpR]);
+      if (z >= 4 && hpR < 0.99) hpBars.push([sx, sy - r - 4, Math.max(8, r * 2), hpR]);
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     for (const [x, y, w, hpR] of hpBars) {
       ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(x - w / 2 - 0.5, y - 0.5, w + 1, 3);
       ctx.fillStyle = hpR > 0.5 ? '#4ade80' : hpR > 0.25 ? '#facc15' : '#f87171';

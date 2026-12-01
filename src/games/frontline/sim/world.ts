@@ -2,7 +2,7 @@
 import { generateMap, isPlayable, type GameMap } from '../map/mapgen';
 import type { Teacher } from '../../../data/teachers';
 import {
-  CAPTURE, CITY, COMBAT, DAMAGE_MULT, DIFFICULTY, ECONOMY, SEA_DAMAGE_TAKEN, SEA_SPEED, STATS, TICK, UnitType,
+  BONUS, CAPTURE, CITY, COMBAT, DAMAGE_MULT, DIFFICULTY, ECONOMY, SEA_DAMAGE_TAKEN, SEA_SPEED, STATS, TICK, UnitType,
   type Difficulty,
 } from './constants';
 import { Pathfinder } from './nav';
@@ -52,6 +52,8 @@ export interface Nation {
   rally: { x: number; y: number } | null;
   /** 사람 플레이어: 자동 생산 */
   autoProduce: boolean;
+  /** 시작 보너스 단계 (이웃이 많거나 영토가 작을수록 큼, 0~3) */
+  bonus: number;
   fallenAt: number;
 }
 
@@ -126,6 +128,11 @@ export interface Front {
   offensive: boolean;
   /** 렌더링용: 부대별 담당 지점 */
   points: Array<[number, number]>;
+  /** 공세 목표 도시 좌표 (공세 중일 때) */
+  objective: [number, number] | null;
+  /** 부대 순서 고정 (구간이 매초 바뀌며 빙빙 도는 것 방지) */
+  order?: number[];
+  orderKey?: string;
 }
 
 export interface Shot { x1: number; y1: number; x2: number; y2: number; type: UnitType; t: number; }
@@ -269,6 +276,7 @@ export class World {
         deployMode: 'front',
         rally: null,
         autoProduce: true,
+        bonus: 0,
         fallenAt: -1,
       });
     });
@@ -282,11 +290,25 @@ export class World {
     this.proposeAgain = grid(0);
 
     this.partitionTerritory(capitals);
+    this.scanBorders();
+
+    // ── 시작 위치 보정: 이웃이 많거나 영토가 작은 나라는 더 강하게 시작 ──
+    for (const n of this.nations) {
+      const neighbors = this.nations.filter((o) => o !== n && this.borderLen[n.id][o.id] > 4).length;
+      const share = n.tiles / this.map.landCount;
+      n.bonus = Math.max(0, Math.min(3, neighbors - 2 + (share < 0.08 ? 1 : 0) - (share > 0.2 ? 1 : 0)));
+      n.money += BONUS.money * n.bonus;
+      n.manpower += BONUS.manpower * n.bonus;
+      n.incomeMult *= 1 + BONUS.income * n.bonus;
+      const cap = this.cities[n.capital];
+      cap.maxGarrison = cap.garrison = Math.round(cap.maxGarrison * (1 + BONUS.garrison * n.bonus));
+    }
 
     // ── 초기 부대 ──
     for (const n of this.nations) {
       const cap = this.cities[n.capital];
-      const start = [UnitType.Infantry, UnitType.Infantry, UnitType.Infantry, UnitType.Armor, UnitType.Artillery];
+      const extra = [UnitType.Infantry, UnitType.Artillery, UnitType.Infantry, UnitType.Armor, UnitType.Infantry, UnitType.Infantry];
+      const start = [UnitType.Infantry, UnitType.Infantry, UnitType.Infantry, UnitType.Armor, UnitType.Artillery, ...extra.slice(0, n.bonus * 2)];
       start.forEach((t, k) => {
         const a = (k / start.length) * Math.PI * 2;
         this.spawnDivision(n.id, t, cap.x + Math.cos(a) * 6, cap.y + Math.sin(a) * 6);
@@ -391,7 +413,7 @@ export class World {
     if (enemy === nation || !this.nations[enemy]?.alive || this.allied[nation][enemy]) return null;
     let f = this.fronts.find((fr) => fr.nation === nation && fr.enemy === enemy);
     if (!f) {
-      f = { id: this.nextId++, nation, enemy, divisions: [], offensive: false, points: [] };
+      f = { id: this.nextId++, nation, enemy, divisions: [], offensive: false, points: [], objective: null };
       this.fronts.push(f);
     }
     for (const d of divs) {
@@ -1166,9 +1188,29 @@ export class World {
     const order = list.tiles.map((_, i) => i);
     const proj = list.tiles.map((t) => (t % W) * ax + ((t / W) | 0) * ay);
     order.sort((a, b) => proj[a] - proj[b]);
-    const divs = [...f.divisions].sort((a, b) => (a.x * ax + a.y * ay) - (b.x * ax + b.y * ay));
+    // 부대 구성이 바뀔 때만 순서를 다시 정한다 (매초 바꾸면 부대끼리 자리를 바꾸며 빙빙 돈다)
+    const key = f.divisions.map((d) => d.id).sort((a, b) => a - b).join(',');
+    if (f.orderKey !== key || !f.order) {
+      f.order = [...f.divisions].sort((a, b) => (a.x * ax + a.y * ay) - (b.x * ax + b.y * ay)).map((d) => d.id);
+      f.orderKey = key;
+    }
+    const byId = new Map(f.divisions.map((d) => [d.id, d]));
+    const divs = f.order.map((id) => byId.get(id)!).filter(Boolean);
     const k = divs.length;
     f.points = [];
+    // 공세 목표: 전선에서 가까운 적 도시 (수도는 더 우선)
+    let obj: City | null = null;
+    if (f.offensive) {
+      let bestScore = Infinity;
+      for (const c of this.cities) {
+        if (c.owner !== f.enemy) continue;
+        const isCap = this.nations[f.enemy].capital === c.id;
+        const sc = Math.hypot(c.x - mx, c.y - my) - (isCap ? 70 : 0);
+        if (sc < bestScore) { bestScore = sc; obj = c; }
+      }
+    }
+    f.objective = obj ? [obj.x, obj.y] : null;
+    const goals: Array<[Division, number, number, number, number]> = [];
     divs.forEach((d, i) => {
       const from = Math.floor((i * L) / k), to = Math.max(from + 1, Math.floor(((i + 1) * L) / k));
       let cx = 0, cy = 0, dx = 0, dy = 0;
@@ -1193,8 +1235,17 @@ export class World {
       let gy = f.offensive ? py + ny * 14 : py - ny * 2.5;
       if (!this.nav.passable(gx, gy)) { gx = px; gy = py; }
       f.points.push([px, py]);
-      this.setGoal(d, gx, gy);
+      goals.push([d, gx, gy, px, py]);
     });
+    if (obj) {
+      // 목표 도시에 가까운 부대 절반은 도시로 곧장 (포위), 나머지는 전선을 계속 민다
+      const siege = new Set(
+        [...goals].sort((a, b) => Math.hypot(a[3] - obj!.x, a[4] - obj!.y) - Math.hypot(b[3] - obj!.x, b[4] - obj!.y))
+          .slice(0, Math.max(1, Math.ceil(k / 2))).map((g) => g[0]),
+      );
+      for (const g of goals) if (siege.has(g[0])) { g[1] = obj.x; g[2] = obj.y; }
+    }
+    for (const [d, gx, gy] of goals) this.setGoal(d, gx, gy);
   }
 
   // ───────────────────────── 외교 ─────────────────────────

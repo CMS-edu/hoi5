@@ -63,8 +63,8 @@ export interface Snap {
   tiles: string;
   /** base64 RLE: 첫 스냅샷의 전체 영토 */
   ownerRle?: string;
-  /** [id, nation, enemy, offensive, divIds[], points(flat)] */
-  fronts: Array<[number, number, number, number, number[], number[]]>;
+  /** [id, nation, enemy, offensive, divIds[], points(flat), objective [x,y] 또는 []] */
+  fronts: Array<[number, number, number, number, number[], number[], number[]]>;
   /** 동맹 행렬 '0'/'1' 문자열 (n×n) */
   allied: string;
   allyCooldown: number[];

@@ -107,6 +107,14 @@ export const CITY = {
   turretCooldown: 1,
 };
 
+/** 시작 위치 보정 (보너스 1단계당) */
+export const BONUS = {
+  money: 150,
+  manpower: 20,
+  income: 0.1,
+  garrison: 0.3,
+};
+
 export type Difficulty = 'easy' | 'normal' | 'hard';
 export const DIFFICULTY: Record<Difficulty, { label: string; aiIncome: number; aiThink: number; aiGrace: number }> = {
   easy: { label: '쉬움', aiIncome: 0.65, aiThink: 4, aiGrace: 90 },

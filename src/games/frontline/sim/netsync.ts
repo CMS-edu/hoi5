@@ -104,6 +104,7 @@ export function buildCommon(w: World, prevT: number, prevSeq: number) {
 
   const fronts: Snap['fronts'] = w.fronts.map((f) => [
     f.id, f.nation, f.enemy, f.offensive ? 1 : 0, f.divisions.map((d) => d.id), f.points.flatMap(([x, y]) => [Math.round(x), Math.round(y)]),
+    f.objective ? [Math.round(f.objective[0]), Math.round(f.objective[1])] : [],
   ]);
 
   return {
@@ -224,8 +225,8 @@ export class Mirror {
     }
 
     // 전선
-    w.fronts = s.fronts.map(([id, nation, enemy, off, divIds, pts]) => {
-      const f: Front = { id, nation, enemy, offensive: off === 1, divisions: [], points: [] };
+    w.fronts = s.fronts.map(([id, nation, enemy, off, divIds, pts, obj]) => {
+      const f: Front = { id, nation, enemy, offensive: off === 1, divisions: [], points: [], objective: obj && obj.length ? [obj[0], obj[1]] : null };
       for (const di of divIds) { const d = this.divs.get(di); if (d) { d.front = f; f.divisions.push(d); } }
       for (let k = 0; k + 1 < pts.length; k += 2) f.points.push([pts[k], pts[k + 1]]);
       return f;
