@@ -3,7 +3,13 @@ import './frontline.css';
 import type { GameContext, GameModule } from '../../shared/games';
 import { TEACHERS, type Teacher } from '../../data/teachers';
 import { DIFFICULTY, ECONOMY, STATS, TICK, UNIT_TYPES, UnitType, type Difficulty } from './sim/constants';
-import { World, type Division, type Nation } from './sim/world';
+import { NATION_COLORS, World, type Division, type Nation } from './sim/world';
+import { applyCommand } from './sim/commands';
+import { pickCommanders } from './sim/flavor';
+import { Mirror } from './sim/netsync';
+import { CITY_DEFS } from './map/geo';
+import { NetClient } from '../../net/client';
+import type { GameCommand, GameInit, LobbyState, ServerMsg } from '../../net/protocol';
 import { Renderer, type DrawState } from './render/renderer';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -29,6 +35,7 @@ const HTML = `
       <button data-speed="2">2×</button>
       <button data-speed="3">3×</button>
       <button data-speed="5">5×</button>
+      <span class="fl-speed-label"></span>
     </div>
     <button class="fl-help-btn" title="조작법">?</button>
   </div>
@@ -43,6 +50,7 @@ const HTML = `
 
   <div class="fl-log"></div>
   <div class="fl-banner hidden"></div>
+  <div class="fl-spectate">💀 내 나라가 멸망했어요 — 관전 중 (게임이 끝나면 결과가 나와요)</div>
   <div class="fl-toast hidden"></div>
   <div class="fl-tip hidden"></div>
   <div class="fl-proposals"></div>
@@ -85,12 +93,15 @@ const HTML = `
         <b>상성</b> <span>■ 기갑</span> → <span>● 보병</span> → <span>▲ 포병</span> → <span>■ 기갑</span>
         <small>화살표 방향이 유리 (피해 1.75~2배)</small>
       </div>
-      <button class="primary fl-go">⚔️ 전쟁 시작</button>
+      <button class="primary fl-go">⚔️ 혼자 하기 (AI 7개국)</button>
+      <button class="fl-online">👥 온라인 멀티플레이</button>
       <button class="ghost fl-reroll">🎲 교과 · 지휘관 다시 뽑기</button>
     </div>
   </div>
 
   <div class="fl-overlay fl-result hidden"><div class="fl-panel"></div></div>
+
+  <div class="fl-overlay fl-multi hidden"><div class="fl-panel"></div></div>
 
   <div class="fl-overlay fl-help hidden"><div class="fl-panel">
     <h2>조작법</h2>
@@ -139,6 +150,11 @@ class Game {
   private commanders: Teacher[] = [];
   private focusNation = -1;
   private rallyMode = false;
+  /** 'local' = 혼자 하기(브라우저에서 시뮬레이션), 'remote' = 멀티(서버 시뮬레이션) */
+  private mode: 'local' | 'remote' = 'local';
+  private net: NetClient | null = null;
+  private mirror: Mirror | null = null;
+  private lobby: LobbyState | null = null;
   private slot = 1; // 기본: 대전 (우리 학교!)
   private diff: Difficulty = 'normal';
   private started = false;
@@ -171,16 +187,8 @@ class Game {
 
   private $<T extends HTMLElement>(sel: string) { return this.el.querySelector(sel) as T; }
 
-  /** 교과 7개를 뽑고(과학 4과목은 항상 포함) 각 교과에서 지휘관 1명 */
   private shuffleLeaders() {
-    const shuffle = <T,>(a: T[]) => {
-      for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
-      return a;
-    };
-    const subjects = [...new Set(TEACHERS.map((t) => t.subject))];
-    const core = ['물리', '화학', '생명', '지구과학'];
-    const picked = [...core, ...shuffle(subjects.filter((x) => !core.includes(x))).slice(0, 3)];
-    this.commanders = shuffle(picked).map((sub) => shuffle(TEACHERS.filter((t) => t.subject === sub))[0]);
+    this.commanders = pickCommanders(TEACHERS);
   }
 
   private newWorld() {
@@ -236,10 +244,12 @@ class Game {
       const t = (e.target as HTMLElement).closest<HTMLElement>('button');
       if (!t) return;
       if (t.dataset.diplo) { this.diplomacy(t.dataset.diplo, Number(t.dataset.target)); return; }
-      if (t.dataset.answer) { this.world.answerProposal(Number(t.dataset.from), t.dataset.answer === 'yes'); this.updateHud(); return; }
+      if (t.dataset.answer) { this.exec({ c: 'answer', from: Number(t.dataset.from), accept: t.dataset.answer === 'yes' }); return; }
+      if (t.dataset.mp) { this.multiAction(t.dataset.mp, t.dataset); return; }
       if (t.dataset.slot) this.chooseSlot(Number(t.dataset.slot));
       else if (t.dataset.diff) { this.diff = t.dataset.diff as Difficulty; this.newWorld(); this.renderStart(); }
       else if (t.classList.contains('fl-go')) this.startGame();
+      else if (t.classList.contains('fl-online')) this.openMulti();
       else if (t.classList.contains('fl-reroll')) { this.shuffleLeaders(); this.newWorld(); this.renderStart(); }
       else if (t.dataset.speed) this.setSpeed(Number(t.dataset.speed));
       else if (t.dataset.unit) this.produce(Number(t.dataset.unit) as UnitType);
@@ -253,18 +263,25 @@ class Game {
     });
   }
 
+  /** 명령 실행: 혼자 하기는 바로 적용, 멀티는 서버로 전송 */
+  private exec(cmd: GameCommand) {
+    if (!this.started || this.world.over) return;
+    if (this.mode === 'remote') { this.net?.send({ t: 'cmd', cmd }); return; }
+    const notice = applyCommand(this.world, this.world.playerId, cmd);
+    if (notice) this.flashBanner(notice, 2500);
+    this.updateHud();
+  }
+
+  private ids(divs: Division[]) { return divs.map((d) => d.id); }
+
   private setSpeed(s: number) {
+    if (this.mode === 'remote') return;
     this.speed = s;
     this.el.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((b) => b.classList.toggle('on', Number(b.dataset.speed) === s));
   }
 
   private produce(t: UnitType) {
-    if (!this.started || this.world.over) return;
-    if (!this.world.enqueue(this.world.playerId, t)) {
-      const n = this.world.player;
-      const st = STATS[t];
-      this.flashBanner(n.queue.length >= 5 ? '생산 대기열이 가득 찼어요 (최대 5)' : `자원이 부족해요 (💰${st.cost} · 👥${st.manpower} 필요)`);
-    }
+    this.exec({ c: 'enqueue', unit: t });
   }
 
   private selectedList() { return [...this.draw.selected].filter((d) => d.alive); }
@@ -274,11 +291,11 @@ class Game {
     const sel = this.selectedList();
     if (cmd === 'deploy') {
       const order = ['front', 'rally', 'hold'] as const;
-      const w = this.world;
-      let next = order[(order.indexOf(w.deployMode) + 1) % 3];
-      if (next === 'rally' && !w.rally) { this.rallyMode = true; this.flashBanner('🚩 집결지를 지도에서 클릭하세요'); }
-      w.deployMode = next;
-      this.updateHud();
+      const p = this.world.player;
+      const next = order[(order.indexOf(p.deployMode) + 1) % 3];
+      if (next === 'rally' && !p.rally) { this.rallyMode = true; this.flashBanner('🚩 집결지를 지도에서 클릭하세요'); }
+      if (this.mode === 'remote') p.deployMode = next; // 화면에 바로 반영
+      this.exec({ c: 'deploy', mode: next });
       return;
     }
     if (cmd === 'rally') {
@@ -293,19 +310,19 @@ class Game {
       if (!sel.length) return this.flashBanner('먼저 부대를 선택하세요');
       this.draw.frontMode = true;
     } else if (cmd === 'hold') {
-      this.world.orderHold(sel);
+      this.exec({ c: 'hold', divs: this.ids(sel) });
     } else if (cmd === 'offense') {
       const fronts = new Set(sel.map((d) => d.front).filter((f) => f));
       if (!fronts.size) return this.flashBanner('선택한 부대 중 전선에 배치된 부대가 없어요 (F로 전선 배치)');
       const on = ![...fronts].every((f) => f!.offensive);
-      for (const f of fronts) this.world.setOffensive(f!, on);
+      for (const f of fronts) this.exec({ c: 'offense', front: f!.id, on });
       this.flashBanner(on ? '⚔️ 공세 개시!' : '🛡️ 방어 태세');
     }
   }
 
   private toggleFrontById(id: number) {
     const f = this.world.fronts.find((x) => x.id === id);
-    if (f) this.world.setOffensive(f, !f.offensive);
+    if (f) this.exec({ c: 'offense', front: f.id, on: !f.offensive });
   }
 
   private selectFront(id: number) {
@@ -353,7 +370,7 @@ class Game {
         const sel = this.selectedList();
         if (!sel.length) return;
         const [wx, wy] = this.renderer.toWorld(x, y);
-        this.world.orderMove(sel, wx, wy);
+        this.exec({ c: 'move', divs: this.ids(sel), x: wx, y: wy });
         this.draw.moveMarker = { x: wx, y: wy, t: this.world.time };
       }
     });
@@ -390,22 +407,19 @@ class Game {
       if (this.rallyMode && !box) {
         this.rallyMode = false;
         const [wx, wy] = this.renderer.toWorld(x, y);
-        if (!this.world.nav.passable(wx, wy)) return this.flashBanner('집결지는 육지에 찍어야 해요');
-        this.world.rally = { x: wx, y: wy };
-        this.world.deployMode = 'rally';
-        this.flashBanner('🚩 집결지 설정 — 새 부대가 근처 도시에서 생산되어 이곳으로 이동해요');
+        if (this.mode === 'remote' && this.world.nav.passable(wx, wy)) {
+          this.world.player.rally = { x: wx, y: wy }; this.world.player.deployMode = 'rally';
+          this.flashBanner('🚩 집결지 설정 — 새 부대가 근처 도시에서 생산되어 이곳으로 이동해요');
+        }
+        this.exec({ c: 'rally', x: wx, y: wy });
         return;
       }
       if (this.draw.frontMode && !box) {
         this.draw.frontMode = false;
         const [wx, wy] = this.renderer.toWorld(x, y);
         const enemy = this.ownerAt(wx, wy);
-        const me = this.world.playerId;
-        if (enemy < 0 || enemy === me) return this.flashBanner('적 세력의 영토를 클릭해야 해요');
-        if (this.world.allied[me][enemy]) return this.flashBanner('동맹국에는 전선을 만들 수 없어요 (먼저 동맹 파기)');
-        if (this.world.borderLen[me][enemy] === 0) return this.flashBanner('그 세력과는 국경이 맞닿아 있지 않아요');
-        const f = this.world.assignFront(this.selectedList(), enemy);
-        if (f) this.flashBanner(`🛡️ ${this.world.nations[enemy].name} 방면 전선에 ${f.divisions.length}개 부대 배치 · G: 공세`);
+        if (enemy < 0 || enemy === this.world.playerId) return this.flashBanner('적 세력의 영토를 클릭해야 해요');
+        this.exec({ c: 'front', divs: this.ids(this.selectedList()), enemy });
         return;
       }
       this.select(e.shiftKey, box, x, y);
@@ -416,7 +430,7 @@ class Game {
       const k = e.key.toLowerCase();
       this.keys.add(k);
       if (!this.started) return;
-      if (k === ' ') { e.preventDefault(); this.setSpeed(this.speed === 0 ? 1 : 0); }
+      if (k === ' ') { e.preventDefault(); if (this.mode === 'local') this.setSpeed(this.speed === 0 ? 1 : 0); }
       else if (k === '1' || k === '2' || k === '3') this.produce((Number(k) - 1) as UnitType);
       else if (k === 'f') this.command('front');
       else if (k === 'g') this.command('offense');
@@ -488,7 +502,10 @@ class Game {
     if (k.has('a') || k.has('arrowleft')) this.renderer.cam.x -= pan;
     if (k.has('d') || k.has('arrowright')) this.renderer.cam.x += pan;
 
-    if (this.started && !this.world.over) {
+    if (this.started && this.mode === 'remote') {
+      this.mirror?.interpolate(this.world, now);
+      for (const d of this.draw.selected) if (!d.alive) this.draw.selected.delete(d);
+    } else if (this.started && !this.world.over) {
       this.acc += real * this.speed;
       let steps = 0;
       while (this.acc >= TICK && steps < 8) { this.world.step(); this.acc -= TICK; steps++; }
@@ -506,7 +523,7 @@ class Game {
   // ───────────── 툴팁 · 외교 ─────────────
   private relation(n: Nation) {
     const w = this.world;
-    if (n.isPlayer) return '<span class="rel me">나</span>';
+    if (n.id === w.playerId) return '<span class="rel me">나</span>';
     if (!n.alive) return '<span class="rel dead">멸망</span>';
     return w.allied[w.playerId][n.id] ? '<span class="rel ally">🤝 동맹</span>' : '<span class="rel war">⚔️ 전쟁</span>';
   }
@@ -514,7 +531,7 @@ class Game {
   private commanderLine(n: Nation) {
     return n.commander
       ? `지휘관 <b>${esc(n.commander.name)}</b> 선생님 <small>(${esc(n.commander.subject)})</small>`
-      : `지휘관 <b>${esc(n.commanderName)}</b> <small>(학생회장 · 나)</small>`;
+      : `지휘관 <b>${esc(n.commanderName)}</b> <small>(학생회장 · ${n.id === this.world.playerId ? '나' : '👤 플레이어'})</small>`;
   }
 
   private nationStats(n: Nation) {
@@ -556,7 +573,7 @@ class Game {
         html = `<div class="h"><span class="sw" style="background:${n.css}"></span>${esc(n.name)} ${this.relation(n)}</div>
           <div>${this.commanderLine(n)}</div>
           <div class="dim">${this.nationStats(n)}</div>
-          ${n.isPlayer ? '' : '<div class="dim">클릭: 외교</div>'}`;
+          ${n.id === w.playerId ? '' : '<div class="dim">클릭: 외교</div>'}`;
       }
     }
     if (!html) { tip.classList.add('hidden'); return; }
@@ -577,7 +594,7 @@ class Game {
     const panel = this.$('.fl-nation-panel');
     const w = this.world;
     const n = w.nations[this.focusNation];
-    if (!n || n.isPlayer) { panel.classList.add('hidden'); return; }
+    if (!n || n.id === w.playerId) { panel.classList.add('hidden'); return; }
     const me = w.playerId;
     const ally = w.allied[me][n.id];
     const cd = w.allyCooldown[me][n.id] - w.time;
@@ -602,13 +619,8 @@ class Game {
     const w = this.world;
     if (action === 'close') { this.focusNation = -1; this.renderNationPanel(); return; }
     if (!this.started || w.over) return;
-    if (action === 'ally') {
-      const r = w.proposeAlliance(w.playerId, target);
-      w.pushEvent(r.text, r.ok ? 'player' : 'info', r.quote);
-      if (!r.ok) this.flashBanner(r.text.replace(/^❌ /, ''), 2500);
-    } else if (action === 'break') {
-      w.breakAlliance(w.playerId, target);
-    }
+    if (action === 'ally') this.exec({ c: 'ally', target });
+    else if (action === 'break') this.exec({ c: 'break', target });
     this.renderNationPanel();
     this.updateHud();
   }
@@ -662,13 +674,13 @@ class Game {
       <div class="r"><span>수도</span><span>+${m(inc.mpCapital)}</span></div>
       <div class="r tot"><span>합계</span><span>+${m(p.manpowerRate)}</span></div>
       <div class="dim">도시 점령 시 💰${ECONOMY.cityPlunder} 약탈 · 도시 3곳마다 생산 속도 +1배</div>`;
-    const dm = { front: '🛡️ 전선 보강', rally: '🚩 집결지', hold: '✋ 대기' }[w.deployMode];
+    const dm = { front: '🛡️ 전선 보강', rally: '🚩 집결지', hold: '✋ 대기' }[p.deployMode];
     this.$('.fl-deploy b').textContent = dm;
     if (this.rallyMode) { const b = this.$('.fl-banner'); b.textContent = '🚩 집결지를 지도에서 클릭하세요 (Esc 취소)'; b.classList.remove('hidden'); }
 
     // 순위
     this.$('.fl-rank').innerHTML = w.ranking().map((n) => `
-      <li class="${n.alive ? '' : 'dead'} ${n.isPlayer ? 'me' : ''} ${n.id === this.focusNation ? 'focus' : ''}" data-nation="${n.id}">
+      <li class="${n.alive ? '' : 'dead'} ${n.id === w.playerId ? 'me' : ''} ${n.id === this.focusNation ? 'focus' : ''}" data-nation="${n.id}">
         <span class="sw" style="background:${n.css}"></span>
         <span class="nm">${w.allied[w.playerId][n.id] ? '🤝 ' : ''}${esc(n.name)}<small>${esc(n.commanderName)}</small></span>
         <span class="pct">${n.alive ? ((n.tiles / w.map.landCount) * 100).toFixed(1) + '%' : '멸망'}</span>
@@ -710,12 +722,14 @@ class Game {
     }
     this.renderProposals();
     if (this.focusNation >= 0) this.renderNationPanel();
+    this.el.classList.toggle('fl-spectating', this.mode === 'remote' && !p.alive && !w.over);
     const banner = this.$('.fl-banner');
     if (this.draw.frontMode) { banner.textContent = '🛡️ 전선을 만들 적 세력의 영토를 클릭하세요 (Esc 취소)'; banner.classList.remove('hidden'); }
 
     // 이벤트 로그
     while (this.eventsSeen < w.events.length) {
       const ev = w.events[this.eventsSeen++];
+      if (ev.to !== undefined && ev.to !== w.playerId) continue;
       const row = document.createElement('div');
       row.className = `fl-ev ${ev.kind}`;
       row.innerHTML = `<span class="t">${fmtTime(ev.t)}</span> ${esc(ev.text)}${ev.quote ? `<div class="q">${esc(ev.quote)}</div>` : ''}`;
@@ -753,7 +767,7 @@ class Game {
       <table class="fl-table">
         <thead><tr><th>#</th><th>세력</th><th>점수</th><th>영토</th><th>도시</th><th>격파</th></tr></thead>
         <tbody>${rank.map((n, i) => `
-          <tr class="${n.isPlayer ? 'me' : ''} ${n.alive ? '' : 'dead'}">
+          <tr class="${n.id === w.playerId ? 'me' : ''} ${n.alive ? '' : 'dead'}">
             <td>${i + 1}</td>
             <td><span class="sw" style="background:${n.css}"></span>${esc(n.name)}</td>
             <td>${w.score(n)}</td>
@@ -771,7 +785,9 @@ class Game {
   }
 
   private restart() {
+    this.leaveMulti();
     this.$('.fl-result').classList.add('hidden');
+    this.$('.fl-banner').classList.add('hidden');
     for (const s of ['.fl-top', '.fl-side', '.fl-bottom']) this.$(s).classList.add('hidden');
     this.$('.fl-log').innerHTML = '';
     this.started = false;
@@ -782,7 +798,148 @@ class Game {
     this.$('.fl-start').classList.remove('hidden');
   }
 
+  // ───────────── 온라인 멀티플레이 ─────────────
+  private openMulti() {
+    this.$('.fl-start').classList.add('hidden');
+    this.$('.fl-multi').classList.remove('hidden');
+    this.renderMulti('connecting');
+    this.net = new NetClient(
+      (m) => this.onNet(m),
+      (why) => this.onNetClose(why),
+      () => this.net?.send({ t: 'queue', name: this.ctx.user.nickname }),
+    );
+  }
+
+  private leaveMulti() {
+    this.net?.close();
+    this.net = null;
+    this.lobby = null;
+    this.mirror = null;
+    this.mode = 'local';
+    this.el.classList.remove('fl-remote');
+  }
+
+  private multiAction(a: string, data: DOMStringMap) {
+    const net = this.net;
+    if (a === 'cancel') {
+      this.leaveMulti();
+      this.$('.fl-multi').classList.add('hidden');
+      this.$('.fl-start').classList.remove('hidden');
+      return;
+    }
+    if (!net) return;
+    if (a === 'pick') {
+      const slot = Number(data.slot);
+      const mine = this.lobby?.players.find((p) => p.id === this.lobby?.you);
+      net.send({ t: 'pick', slot: mine?.slot === slot ? -1 : slot });
+    } else if (a === 'ready') {
+      const mine = this.lobby?.players.find((p) => p.id === this.lobby?.you);
+      net.send({ t: 'ready', ready: !mine?.ready });
+    } else if (a === 'diff') net.send({ t: 'settings', settings: { difficulty: data.v as Difficulty } });
+    else if (a === 'speed') net.send({ t: 'settings', settings: { speed: Number(data.v) } });
+  }
+
+  private renderMulti(state: 'connecting' | 'queued' | 'lobby' | 'error', info?: string | number) {
+    const panel = this.$('.fl-multi .fl-panel');
+    const cancel = '<button class="ghost wide" data-mp="cancel">나가기</button>';
+    if (state === 'connecting') {
+      panel.innerHTML = `<div class="fl-kicker">온라인 멀티플레이</div><h1>👥 서버에 연결 중…</h1>${cancel}`;
+      return;
+    }
+    if (state === 'error') {
+      panel.innerHTML = `<div class="fl-kicker">온라인 멀티플레이</div><h1>😢 연결할 수 없어요</h1>
+        <p class="fl-desc">${esc(String(info ?? ''))}</p>${cancel}`;
+      return;
+    }
+    if (state === 'queued') {
+      panel.innerHTML = `<div class="fl-kicker">온라인 멀티플레이</div><h1>⏳ 상대를 기다리는 중</h1>
+        <p class="fl-desc">대기열 <b>${info}명</b> · 2명 이상 모이면 방이 열려요.<br>친구에게 이 페이지 주소를 보내 같이 들어오라고 해 보세요!</p>
+        <div class="fl-spinner"></div>${cancel}`;
+      return;
+    }
+    const L = this.lobby!;
+    const me = L.players.find((p) => p.id === L.you)!;
+    const capitals = CITY_DEFS.filter((c) => c.capital);
+    const isHost = me.host;
+    const slots = capitals.map((c, i) => {
+      const owner = L.players.find((p) => p.slot === i);
+      const col = `rgb(${NATION_COLORS[i].join(',')})`;
+      return `<button class="fl-slot ${owner?.id === L.you ? 'on' : ''} ${owner && owner.id !== L.you ? 'taken' : ''}" data-mp="pick" data-slot="${i}" ${owner && owner.id !== L.you ? 'disabled' : ''}>
+        <span class="sw" style="background:${col}"></span>
+        <span class="cap">${esc(c.name)}</span>
+        <span class="who">${owner ? `👤 ${esc(owner.name)}${owner.id === L.you ? ' (나)' : ''}` : '🤖 AI (교과)'}</span>
+      </button>`;
+    }).join('');
+    const players = L.players.map((p) => `<li>${p.host ? '👑' : '👤'} ${esc(p.name)}${p.id === L.you ? ' (나)' : ''}
+      <span class="${p.ready ? 'ok' : 'dim'}">${p.ready ? '✅ 준비' : '⏳ 대기'}</span>
+      <small>${p.slot >= 0 ? esc(capitals[p.slot].name) : '지역 미선택'}</small></li>`).join('');
+    const opt = (kind: string, v: string | number, label: string, on: boolean) =>
+      `<button data-mp="${kind}" data-v="${v}" class="${on ? 'on' : ''}" ${isHost ? '' : 'disabled'}>${label}</button>`;
+    panel.innerHTML = `
+      <div class="fl-kicker">온라인 멀티플레이 · 방 ${esc(L.room.slice(-4))}</div>
+      <h1>⚔️ ${L.startsIn}초 후 시작</h1>
+      <p class="fl-desc">사람 ${L.players.length}명 + <b>AI ${capitals.length - L.players.length}개국</b>. 시작 지역을 고르고 준비를 누르세요. 모두 준비하면 바로 시작해요. (안 고르면 무작위)</p>
+      <h3>참가자</h3><ul class="fl-plist">${players}</ul>
+      <h3>시작 지역</h3><div class="fl-slots">${slots}</div>
+      <h3>AI 난이도 ${isHost ? '' : '<small>(방장이 설정)</small>'}</h3>
+      <div class="fl-diff">${(Object.keys(DIFFICULTY) as Difficulty[]).map((d) => opt('diff', d, DIFFICULTY[d].label, L.settings.difficulty === d)).join('')}</div>
+      <h3>게임 속도</h3>
+      <div class="fl-diff">${[1, 2, 3].map((sp) => opt('speed', sp, `${sp}×`, L.settings.speed === sp)).join('')}</div>
+      <button class="primary fl-go-mp" data-mp="ready">${me.ready ? '✅ 준비 완료 (취소하려면 클릭)' : '준비'}</button>
+      ${cancel}`;
+  }
+
+  private onNet(m: ServerMsg) {
+    if (m.t === 'queued') this.renderMulti('queued', m.count);
+    else if (m.t === 'lobby') { this.lobby = m.lobby; this.renderMulti('lobby'); }
+    else if (m.t === 'start') this.startRemote(m.init);
+    else if (m.t === 'snap' && this.mirror) {
+      this.mirror.apply(this.world, m.snap, performance.now());
+    } else if (m.t === 'notice') this.flashBanner(m.text, 2500);
+    else if (m.t === 'error') this.flashBanner(m.text, 3000);
+  }
+
+  private onNetClose(why: 'failed' | 'lost' | 'closed') {
+    if (why === 'closed') return;
+    if (this.started && this.mode === 'remote' && !this.world.over) {
+      this.flashBanner('📴 서버 연결이 끊겼어요. 허브로 돌아가 다시 시도해 주세요.', 8000);
+      return;
+    }
+    this.$('.fl-multi').classList.remove('hidden');
+    this.renderMulti('error', why === 'failed'
+      ? '멀티플레이 서버를 찾을 수 없어요. 멀티플레이는 Render로 배포된 주소에서만 할 수 있어요 (지금 페이지가 서버 없이 열린 경우).'
+      : '서버와의 연결이 끊겼어요. 다시 시도해 주세요.');
+    this.net = null;
+  }
+
+  private startRemote(init: GameInit) {
+    const byId = new Map(TEACHERS.map((t) => [t.id, t]));
+    const me = init.humans.find((h) => h.slot === init.you)!;
+    this.world = new World({
+      seed: init.seed, playerSlot: init.you, playerName: me.name, humans: init.humans,
+      difficulty: init.difficulty, commanders: init.commanderIds.map((id) => byId.get(id)!).filter(Boolean),
+    });
+    this.world.playerId = init.you;
+    for (const n of this.world.nations) n.isPlayer = init.humans.some((h) => h.slot === n.id);
+    this.renderer.setWorld(this.world);
+    this.mirror = new Mirror();
+    this.mode = 'remote';
+    this.el.classList.add('fl-remote');
+    this.eventsSeen = 0;
+    this.focusNation = -1;
+    this.draw.selected.clear();
+    this.$('.fl-multi').classList.add('hidden');
+    this.started = true;
+    this.submitted = false;
+    for (const sel of ['.fl-top', '.fl-side', '.fl-bottom']) this.$(sel).classList.remove('hidden');
+    const cap = this.world.cities[this.world.player.capital];
+    this.renderer.fit();
+    this.renderer.focus(cap.x, cap.y, Math.max(this.renderer.cam.zoom * 2.2, 2.4));
+    this.$('.fl-speed-label').textContent = `${init.speed}× (방 설정)`;
+  }
+
   destroy() {
+    this.leaveMulti();
     cancelAnimationFrame(this.raf);
     for (const c of this.cleanups) c();
   }

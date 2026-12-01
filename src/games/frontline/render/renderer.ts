@@ -322,17 +322,19 @@ export class Renderer {
       const size = Math.max(10, Math.min(34, Math.sqrt(n.tiles) * 0.075 * z));
       ctx.font = `900 ${size}px system-ui, sans-serif`;
       const ally = world.allied[world.playerId][n.id];
-      this.label(`${ally ? '🤝 ' : ''}${n.name}`, sx, sy, n.isPlayer ? '#ffe16b' : ally ? '#9effc4' : '#fff', 0.92);
+      const mine = n.id === world.playerId;
+      this.label(`${ally ? '🤝 ' : ''}${n.name}`, sx, sy, mine ? '#ffe16b' : ally ? '#9effc4' : '#fff', 0.92);
       if (size > 11) {
         ctx.font = `700 ${Math.max(9, size * 0.5)}px system-ui, sans-serif`;
-        const sub = n.isPlayer ? `👑 지휘관 ${n.commanderName} (나)` : `지휘관 ${n.commanderName}`;
+        const sub = mine ? `👑 지휘관 ${n.commanderName} (나)` : n.isPlayer ? `👤 지휘관 ${n.commanderName} (플레이어)` : `지휘관 ${n.commanderName}`;
         this.label(sub, sx, sy + size * 0.85, 'rgba(255,255,255,.85)', 0.85);
       }
     }
 
     // 집결지
-    if (world.rally && world.deployMode === 'rally') {
-      const [sx, sy] = this.toScreen(world.rally.x, world.rally.y);
+    const me = world.player;
+    if (me.rally && me.deployMode === 'rally') {
+      const [sx, sy] = this.toScreen(me.rally.x, me.rally.y);
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx, sy - 18); ctx.stroke();
       ctx.fillStyle = world.player.css;

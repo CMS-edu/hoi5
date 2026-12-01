@@ -27,3 +27,15 @@ export function quoteFor(t: Teacher, rng: Rng): string {
 export const ALLY_YES = ['좋아, 손잡자!', '공동의 적을 함께 무찌르자.', '이 동맹, 졸업할 때까지 간다.', '협력 학습 시작이다.'];
 export const ALLY_NO = ['지금은 때가 아니야.', '너희를 믿을 수 없어.', '혼자서도 충분해.', '다음 학기에 다시 얘기하자.'];
 export const BETRAY = ['미안, 이건 전략이야.', '동맹은 여기까지다.', '오늘부로 수업 끝!', '배신도 전략의 일부지.'];
+
+/** AI 나라 7개 교과(과학 4과목은 항상 포함)와 각 교과 지휘관 1명을 뽑는다 */
+export function pickCommanders(all: Teacher[], rand: () => number = Math.random): Teacher[] {
+  const shuffle = <T,>(a: T[]) => {
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  };
+  const subjects = [...new Set(all.map((t) => t.subject))];
+  const core = ['물리', '화학', '생명', '지구과학'];
+  const picked = [...core, ...shuffle(subjects.filter((x) => !core.includes(x))).slice(0, 3)];
+  return shuffle(picked).map((sub) => shuffle(all.filter((t) => t.subject === sub))[0]);
+}

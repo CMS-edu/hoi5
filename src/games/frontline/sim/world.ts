@@ -47,11 +47,14 @@ export interface Nation {
   diploNext: number;
   /** AI가 지금 노리는 나라 (생산 위치 결정용) */
   aiTarget: number;
+  /** 사람 플레이어: 신규 부대 배치 방식 */
+  deployMode: 'front' | 'rally' | 'hold';
+  rally: { x: number; y: number } | null;
   fallenAt: number;
 }
 
 /** 플레이어에게 온 동맹 제안 */
-export interface Proposal { from: number; expires: number; }
+export interface Proposal { from: number; to: number; expires: number; }
 
 export interface DiploResult { ok: boolean; text: string; quote?: string; }
 
@@ -71,6 +74,7 @@ export interface City {
 }
 
 export interface Soldier {
+  id: number;
   nation: number;
   div: Division;
   type: UnitType;
@@ -122,12 +126,15 @@ export interface Front {
 
 export interface Shot { x1: number; y1: number; x2: number; y2: number; type: UnitType; t: number; }
 export type EventKind = 'info' | 'city' | 'capital' | 'player' | 'betray';
-export interface GameEvent { t: number; text: string; kind: EventKind; quote?: string; }
+/** to가 있으면 그 나라(사람)에게만 보이는 알림 */
+export interface GameEvent { t: number; text: string; kind: EventKind; quote?: string; to?: number; seq?: number; }
 
 export interface SetupOptions {
   seed: number;
   playerSlot: number; // 시작 수도 인덱스(0..7)
   playerName: string;
+  /** 멀티플레이: 사람 플레이어 목록 (없으면 playerSlot/playerName 한 명) */
+  humans?: Array<{ slot: number; name: string }>;
   difficulty: Difficulty;
   /** AI 나라 지휘관 (교과가 곧 나라 이름) — 수도 순서대로, 플레이어 칸은 건너뜀 */
   commanders: Teacher[];
@@ -181,10 +188,11 @@ export class World {
   proposeAgain: number[][] = [];
   proposals: Proposal[] = [];
 
-  // ── 플레이어 신규 부대 배치 ──
-  /** 'front' = 가장 얇은 전선 보강, 'rally' = 집결지로 이동, 'hold' = 생산 도시에서 대기 */
-  deployMode: 'front' | 'rally' | 'hold' = 'front';
-  rally: { x: number; y: number } | null = null;
+  /** 서버 동기화용: 소유가 바뀐 타일 (tile, owner) 기록 */
+  tileLog: number[] = [];
+  eventSeq = 0;
+  logTiles = false;
+  private soldierSeq = 1;
   borderLen: number[][] = [];
 
   private nextId = 1;
@@ -219,15 +227,18 @@ export class World {
     // ── 세력 생성 ──
     const capitals = this.cities.filter((c) => c.startCapital);
     let leaderI = 0;
+    const humans = opts.humans ?? [{ slot: opts.playerSlot, name: opts.playerName }];
+    const multi = humans.length > 1;
     capitals.forEach((cap, id) => {
-      const isPlayer = id === opts.playerSlot;
+      const human = humans.find((h) => h.slot === id);
+      const isPlayer = !!human;
       const commander = isPlayer ? null : opts.commanders[leaderI++ % opts.commanders.length];
       const color = NATION_COLORS[id];
       this.nations.push({
         id,
-        name: isPlayer ? '학생회' : commander!.subject,
+        name: isPlayer ? (multi ? `${human!.name} 학생회` : '학생회') : commander!.subject,
         commander,
-        commanderName: isPlayer ? opts.playerName : commander!.name,
+        commanderName: isPlayer ? human!.name : commander!.name,
         isPlayer,
         color,
         css: `rgb(${color.join(',')})`,
@@ -251,10 +262,12 @@ export class World {
         aiNext: 1 + id * 0.25,
         diploNext: 20 + id * 1.5,
         aiTarget: -1,
+        deployMode: 'front',
+        rally: null,
         fallenAt: -1,
       });
     });
-    this.playerId = opts.playerSlot;
+    this.playerId = humans[0].slot;
     const grid = (v: number) => this.nations.map(() => this.nations.map(() => v));
     this.borderLen = grid(0);
     this.allied = this.nations.map(() => this.nations.map(() => false));
@@ -428,7 +441,7 @@ export class World {
   private addSoldier(d: Division, x: number, y: number) {
     if (!this.nav.passable(x, y)) { x = d.x; y = d.y; }
     const s: Soldier = {
-      nation: d.nation, div: d, type: d.type, x, y, hp: STATS[d.type].hp, cd: this.rng.range(0, 1),
+      id: this.soldierSeq++ & 0xffff, nation: d.nation, div: d, type: d.type, x, y, hp: STATS[d.type].hp, cd: this.rng.range(0, 1),
       target: null, targetDist: 0, retarget: this.rng.range(0, 0.3), slot: d.soldiers.length, alive: true, stuck: 0,
     };
     d.soldiers.push(s);
@@ -731,7 +744,7 @@ export class World {
         const f = d.front;
         this.leaveFront(d);
         if (!f.divisions.length && this.nations[f.nation].isPlayer && this.nations[f.nation].alive && this.nations[f.enemy].alive) {
-          this.pushEvent(`⚠️ ${this.nations[f.enemy].name} 방면 전선이 붕괴했습니다! 부대가 모두 전멸했어요`, 'player');
+          this.pushEvent(`⚠️ ${this.nations[f.enemy].name} 방면 전선이 붕괴했습니다! 부대가 모두 전멸했어요`, 'player', undefined, f.nation);
         }
       }
       this.divisions = this.divisions.filter((d) => d.alive);
@@ -837,6 +850,7 @@ export class World {
     const prev = this.owner[t];
     if (prev === n) return;
     this.owner[t] = n;
+    if (this.logTiles) this.tileLog.push(t, n);
     if (prev >= 0) this.nations[prev].tiles--;
     if (n >= 0) this.nations[n].tiles++;
     this.markDirty(t);
@@ -844,7 +858,7 @@ export class World {
     if (ci >= 0) this.captureCity(this.cities[ci], n, prev);
   }
 
-  private markDirty(t: number) {
+  markDirty(t: number) {
     const W = this.W;
     for (const j of [t, t - 1, t + 1, t - W, t + W]) {
       if (j >= 0 && j < this.dirtyFlag.length && !this.dirtyFlag[j]) { this.dirtyFlag[j] = 1; this.dirty.push(j); }
@@ -870,10 +884,14 @@ export class World {
     loser.alive = false;
     loser.fallenAt = this.time;
     for (const n of this.nations) { this.allied[loser.id][n.id] = this.allied[n.id][loser.id] = false; }
-    this.proposals = this.proposals.filter((p) => p.from !== loser.id);
+    this.proposals = this.proposals.filter((p) => p.from !== loser.id && p.to !== loser.id);
     // 남은 영토·도시 합병
     for (let i = 0; i < this.owner.length; i++) {
-      if (this.owner[i] === loser.id) { this.owner[i] = winner.id; this.markDirty(i); }
+      if (this.owner[i] === loser.id) {
+        this.owner[i] = winner.id;
+        this.markDirty(i);
+        if (this.logTiles) this.tileLog.push(i, winner.id);
+      }
     }
     winner.tiles += loser.tiles;
     loser.tiles = 0;
@@ -895,8 +913,9 @@ export class World {
     );
   }
 
-  pushEvent(text: string, kind: EventKind, quote?: string) {
-    this.events.push({ t: this.time, text, kind, quote });
+  pushEvent(text: string, kind: EventKind, quote?: string, to?: number) {
+    this.events.push({ t: this.time, text, kind, quote, to, seq: ++this.eventSeq });
+    if (this.events.length > 400) this.events.splice(0, this.events.length - 300);
   }
 
   // ───────────────────────── 경제 · 보급 · 생산 ─────────────────────────
@@ -997,8 +1016,8 @@ export class World {
     let tx: number | undefined, ty: number | undefined;
     let front: Front | null = null;
     if (n.isPlayer) {
-      if (this.deployMode === 'rally' && this.rally) { tx = this.rally.x; ty = this.rally.y; }
-      else if (this.deployMode === 'front') {
+      if (n.deployMode === 'rally' && n.rally) { tx = n.rally.x; ty = n.rally.y; }
+      else if (n.deployMode === 'front') {
         front = this.thinnestFront(n.id);
         if (front) {
           const pts = front.points;
@@ -1015,8 +1034,8 @@ export class World {
     if (!n.isPlayer) return;
     let where = `${c.name}에서 대기`;
     if (front) { this.assignFront([d], front.enemy); where = `${this.nations[front.enemy].name} 방면 전선으로 이동`; }
-    else if (this.deployMode === 'rally' && this.rally) { this.setGoal(d, this.rally.x, this.rally.y, true); where = '🚩 집결지로 이동'; }
-    this.pushEvent(`🏭 ${c.name}에서 ${STATS[type].name} 생산 → ${where}`, 'info');
+    else if (n.deployMode === 'rally' && n.rally) { this.setGoal(d, n.rally.x, n.rally.y, true); where = '🚩 집결지로 이동'; }
+    this.pushEvent(`🏭 ${c.name}에서 ${STATS[type].name} 생산 → ${where}`, 'info', undefined, n.id);
   }
 
   // ───────────────────────── 국경 · 전선 ─────────────────────────
@@ -1144,7 +1163,7 @@ export class World {
       return { ok: false, text: `방금 거절당했어요 (${Math.ceil(this.proposeAgain[from][to] - this.time)}초 후 다시 제안 가능)` };
     }
     if (b.isPlayer) {
-      if (!this.proposals.some((p) => p.from === from)) this.proposals.push({ from, expires: this.time + 25 });
+      if (!this.proposals.some((p) => p.from === from && p.to === to)) this.proposals.push({ from, to, expires: this.time + 25 });
       return { ok: true, text: '제안 전송' };
     }
     const wish = this.allianceWish(b, a);
@@ -1157,18 +1176,24 @@ export class World {
     return { ok: false, text: `❌ ${josa(b.name, '이', '가')} 동맹을 거절했습니다`, quote: `${quoteBy}: “${wish.reason} ${this.rng.pick(ALLY_NO)}”` };
   }
 
-  answerProposal(from: number, accept: boolean) {
-    this.proposals = this.proposals.filter((p) => p.from !== from);
+  /** 사람(to)이 from의 제안에 답한다 */
+  answerProposal(to: number, from: number, accept: boolean) {
+    const had = this.proposals.some((p) => p.from === from && p.to === to);
+    this.proposals = this.proposals.filter((p) => !(p.from === from && p.to === to));
     const n = this.nations[from];
-    if (!n.alive) return;
-    if (accept) this.makeAlliance(from, this.playerId);
-    else { this.grudge[from][this.playerId] += 0.1; this.pushEvent(`${n.name}의 동맹 제안을 거절했습니다`, 'info'); }
+    if (!had || !n.alive || !this.nations[to].alive) return;
+    if (accept) this.makeAlliance(from, to);
+    else {
+      this.grudge[from][to] += 0.1;
+      this.pushEvent(`${n.name}의 동맹 제안을 거절했습니다`, 'info', undefined, to);
+      if (n.isPlayer) this.pushEvent(`❌ ${josa(this.nations[to].name, '이', '가')} 동맹을 거절했습니다`, 'info', undefined, from);
+    }
   }
 
   makeAlliance(a: number, b: number) {
     this.allied[a][b] = this.allied[b][a] = true;
     this.allySince[a][b] = this.allySince[b][a] = this.time;
-    this.proposals = this.proposals.filter((p) => !(p.from === a && b === this.playerId) && !(p.from === b && a === this.playerId));
+    this.proposals = this.proposals.filter((p) => !((p.from === a && p.to === b) || (p.from === b && p.to === a)));
     // 서로를 향한 전선 해제
     for (const f of [...this.fronts]) {
       if ((f.nation === a && f.enemy === b) || (f.nation === b && f.enemy === a)) {
@@ -1218,7 +1243,7 @@ export class World {
       this.time >= this.proposeAgain[n.id][o.id] && this.time >= this.allyCooldown[n.id][o.id]));
     for (const c of candidates) {
       if (this.allianceWish(n, c).score < 0.6) continue;
-      if (c.isPlayer && this.proposals.length) continue;
+      if (c.isPlayer && this.proposals.some((p) => p.to === c.id)) continue;
       this.proposeAgain[n.id][c.id] = this.time + 90;
       if (c.isPlayer) { this.proposeAlliance(n.id, c.id); return; }
       if (this.allianceWish(c, n).score >= 0.45) { this.makeAlliance(n.id, c.id); return; }
@@ -1317,7 +1342,8 @@ export class World {
   // ───────────────────────── 종료 ─────────────────────────
   private checkEnd() {
     const alive = this.nations.filter((n) => n.alive);
-    if (!this.player.alive || alive.length <= 1) {
+    const humansAlive = this.nations.some((n) => n.isPlayer && n.alive);
+    if (!humansAlive || alive.length <= 1) {
       this.over = true;
       this.winner = this.ranking()[0].id;
     }

@@ -5,13 +5,17 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && npm run build:server",
     "preview": "vite preview",
     "map": "node scripts/build-korea-mask.mjs",
-    "start": "node server/index.mjs"
+    "start": "node dist-server/server.mjs",
+    "build:server": "esbuild server/main.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
+    "dev:server": "npm run build:server && node dist-server/server.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",
+    "@types/ws": "^8.5.13",
+    "esbuild": "^0.21.5",
     "topojson-client": "^3.1.0",
     "typescript": "^5.6.3",
     "vite": "^5.4.11",
@@ -19,5 +23,8 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
   }
 }
