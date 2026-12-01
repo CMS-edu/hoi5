@@ -37,6 +37,8 @@ const HTML = `
       <button data-speed="5">5×</button>
       <span class="fl-speed-label"></span>
     </div>
+    <button class="fl-tog" data-toggle="side" title="순위 · 전선">📊</button>
+    <button class="fl-tog" data-toggle="log" title="소식">📜</button>
     <button class="fl-help-btn" title="조작법">?</button>
   </div>
 
@@ -72,7 +74,7 @@ const HTML = `
         <button data-cmd="offense" title="선택한 부대의 전선을 공세/방어로 전환">⚔️ 공세 전환 <kbd>G</kbd></button>
         <button data-cmd="hold" title="제자리 정지 (5초 후 참호 +15%)">✋ 정지 <kbd>H</kbd></button>
         <button data-cmd="all" title="모든 부대 선택">전체 선택 <kbd>Q</kbd></button>
-        <button data-cmd="deploy" class="fl-deploy" title="새로 생산된 부대를 어디로 보낼지">신규 부대: <b></b></button>
+        <button data-cmd="deploy" class="fl-deploy" title="새로 생산된 부대를 어디로 보낼지"><span class="lbl">신규 부대: </span><b></b></button>
         <button data-cmd="rally" title="집결지를 찍으면 그 근처 도시에서 생산되고 집결지로 이동">🚩 집결지 <kbd>R</kbd></button>
       </div>
     </div>
@@ -101,6 +103,8 @@ const HTML = `
 
   <div class="fl-overlay fl-result hidden"><div class="fl-panel"></div></div>
 
+  <div class="fl-rotate"><div>📱↻</div><p>화면을 <b>가로로</b> 돌리면 훨씬 편해요</p><button data-toggle="rotate">그래도 세로로 할게요</button></div>
+
   <div class="fl-overlay fl-multi hidden"><div class="fl-panel"></div></div>
 
   <div class="fl-overlay fl-help hidden"><div class="fl-panel">
@@ -116,6 +120,9 @@ const HTML = `
       <tr><td>순위표 클릭 / 빈 땅 클릭</td><td>외교 창: 동맹 제안 · 파기</td></tr>
       <tr><td>1 · 2 · 3</td><td>보병 · 기갑 · 포병 생산</td></tr>
       <tr><td>휠 / WASD · 방향키 / 가운데 버튼 드래그</td><td>확대·축소 / 화면 이동</td></tr>
+      <tr><td>📱 탭</td><td>부대 선택(여러 개 탭하면 추가) · 선택한 상태로 지도를 탭하면 이동 · 빈 곳 탭은 정보</td></tr>
+      <tr><td>📱 드래그 / 핀치</td><td>화면 이동 / 확대·축소</td></tr>
+      <tr><td>📱 길게 누른 뒤 드래그</td><td>박스로 여러 부대 선택</td></tr>
       <tr><td>R → 지도 클릭</td><td>🚩 집결지 설정 (신규 부대가 그곳으로)</td></tr>
       <tr><td>바다 우클릭</td><td>상륙 작전</td></tr>
       <tr><td>Space</td><td>일시정지</td></tr>
@@ -228,6 +235,7 @@ class Game {
 
   private startGame() {
     this.started = true;
+    this.el.classList.add('fl-started');
     this.$('.fl-start').classList.add('hidden');
     for (const s of ['.fl-top', '.fl-side', '.fl-bottom']) this.$(s).classList.remove('hidden');
     const cap = this.world.cities[this.world.player.capital];
@@ -246,6 +254,7 @@ class Game {
       if (t.dataset.diplo) { this.diplomacy(t.dataset.diplo, Number(t.dataset.target)); return; }
       if (t.dataset.answer) { this.exec({ c: 'answer', from: Number(t.dataset.from), accept: t.dataset.answer === 'yes' }); return; }
       if (t.dataset.mp) { this.multiAction(t.dataset.mp, t.dataset); return; }
+      if (t.dataset.toggle) { this.el.classList.toggle(`${t.dataset.toggle}-open`); return; }
       if (t.dataset.slot) this.chooseSlot(Number(t.dataset.slot));
       else if (t.dataset.diff) { this.diff = t.dataset.diff as Difficulty; this.newWorld(); this.renderStart(); }
       else if (t.classList.contains('fl-go')) this.startGame();
@@ -302,6 +311,12 @@ class Game {
       this.rallyMode = true;
       this.draw.frontMode = false;
       this.flashBanner('🚩 집결지를 지도에서 클릭하세요 (Esc 취소)', 4000);
+      return;
+    }
+    if (cmd === 'clear') {
+      this.draw.frontMode = false; this.rallyMode = false; this.draw.selected.clear();
+      this.$('.fl-help').classList.add('hidden'); this.$('.fl-banner').classList.add('hidden');
+      this.updateHud();
       return;
     }
     if (cmd === 'all') {
@@ -403,27 +418,9 @@ class Game {
       }
       const box = this.draw.box;
       this.draw.box = null;
-      if (!this.started || this.world.over) return;
-      if (this.rallyMode && !box) {
-        this.rallyMode = false;
-        const [wx, wy] = this.renderer.toWorld(x, y);
-        if (this.mode === 'remote' && this.world.nav.passable(wx, wy)) {
-          this.world.player.rally = { x: wx, y: wy }; this.world.player.deployMode = 'rally';
-          this.flashBanner('🚩 집결지 설정 — 새 부대가 근처 도시에서 생산되어 이곳으로 이동해요');
-        }
-        this.exec({ c: 'rally', x: wx, y: wy });
-        return;
-      }
-      if (this.draw.frontMode && !box) {
-        this.draw.frontMode = false;
-        const [wx, wy] = this.renderer.toWorld(x, y);
-        const enemy = this.ownerAt(wx, wy);
-        if (enemy < 0 || enemy === this.world.playerId) return this.flashBanner('적 세력의 영토를 클릭해야 해요');
-        this.exec({ c: 'front', divs: this.ids(this.selectedList()), enemy });
-        return;
-      }
-      this.select(e.shiftKey, box, x, y);
+      this.clickAt(x, y, box, e.shiftKey);
     });
+    this.bindTouch(canvas, pos);
 
     this.on(window, 'keydown', (e) => {
       if ((e.target as HTMLElement).tagName === 'INPUT') return;
@@ -437,13 +434,168 @@ class Game {
       else if (k === 'h') this.command('hold');
       else if (k === 'q') this.command('all');
       else if (k === 'r') this.command('rally');
-      else if (k === 'escape') { this.draw.frontMode = false; this.rallyMode = false; this.draw.selected.clear(); this.$('.fl-help').classList.add('hidden'); }
+      else if (k === 'escape') this.command('clear');
       else if (k === '+' || k === '=') this.setSpeed(Math.min(5, this.speed + 1));
       else if (k === '-') this.setSpeed(Math.max(0, this.speed - 1));
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) e.preventDefault();
     });
     this.on(window, 'keyup', (e) => this.keys.delete(e.key.toLowerCase()));
     this.on(window, 'blur', () => this.keys.clear());
+  }
+
+  /** 클릭(또는 탭) 한 번 처리: 집결지/전선 지정 모드, 아니면 선택 */
+  private clickAt(x: number, y: number, box: DrawState['box'], shift: boolean) {
+    if (!this.started || this.world.over) return;
+    if (this.rallyMode && !box) {
+      this.rallyMode = false;
+      const [wx, wy] = this.renderer.toWorld(x, y);
+      if (this.mode === 'remote' && this.world.nav.passable(wx, wy)) {
+        this.world.player.rally = { x: wx, y: wy }; this.world.player.deployMode = 'rally';
+        this.flashBanner('🚩 집결지 설정 — 새 부대가 근처 도시에서 생산되어 이곳으로 이동해요');
+      }
+      this.exec({ c: 'rally', x: wx, y: wy });
+      return;
+    }
+    if (this.draw.frontMode && !box) {
+      this.draw.frontMode = false;
+      const [wx, wy] = this.renderer.toWorld(x, y);
+      const enemy = this.ownerAt(wx, wy);
+      if (enemy < 0 || enemy === this.world.playerId) return this.flashBanner('적 세력의 영토를 클릭해야 해요');
+      this.exec({ c: 'front', divs: this.ids(this.selectedList()), enemy });
+      return;
+    }
+    this.select(shift, box, x, y);
+  }
+
+  // ───────────── 터치 (휴대폰 · 태블릿) ─────────────
+  // 탭: 부대 선택 / 선택된 부대가 있으면 그곳으로 이동 · 한 손가락 드래그: 화면 이동
+  // 길게 누른 뒤 드래그: 박스 선택 · 두 손가락: 확대/축소
+  private bindTouch(canvas: HTMLCanvasElement, pos: (e: MouseEvent) => [number, number]) {
+    const pts = new Map<number, [number, number]>();
+    let t: {
+      sx: number; sy: number; camX: number; camY: number; moved: boolean; long: boolean; timer: number;
+      pinch: { d0: number; z0: number; wx: number; wy: number } | null;
+    } | null = null;
+    const R = this.renderer;
+    const startPinch = () => {
+      const [a, b] = [...pts.values()];
+      const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+      const [wx, wy] = R.toWorld(mx, my);
+      return { d0: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, z0: R.cam.zoom, wx, wy };
+    };
+    this.on(canvas, 'pointerdown', (e) => {
+      if (e.pointerType === 'mouse') return;
+      e.preventDefault(); // 호환 마우스 이벤트 막기
+      canvas.setPointerCapture(e.pointerId);
+      const p = pos(e);
+      pts.set(e.pointerId, p);
+      if (pts.size === 1) {
+        t = { sx: p[0], sy: p[1], camX: R.cam.x, camY: R.cam.y, moved: false, long: false, pinch: null, timer: 0 };
+        const tt = t;
+        tt.timer = window.setTimeout(() => {
+          if (!tt.moved && this.started && pts.size === 1) {
+            tt.long = true;
+            this.draw.box = { x0: tt.sx, y0: tt.sy, x1: tt.sx, y1: tt.sy };
+            navigator.vibrate?.(15);
+          }
+        }, 380);
+      } else if (pts.size === 2 && t) {
+        clearTimeout(t.timer);
+        t.moved = true; t.long = false;
+        this.draw.box = null;
+        t.pinch = startPinch();
+      }
+    });
+    this.on(canvas, 'pointermove', (e) => {
+      if (e.pointerType === 'mouse' || !pts.has(e.pointerId) || !t) return;
+      const p = pos(e);
+      pts.set(e.pointerId, p);
+      if (pts.size >= 2 && t.pinch) {
+        const [a, b] = [...pts.values()];
+        const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+        const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+        R.cam.zoom = Math.max(0.6, Math.min(40, t.pinch.z0 * (d / t.pinch.d0)));
+        R.cam.x = t.pinch.wx - mx / R.cam.zoom;
+        R.cam.y = t.pinch.wy - my / R.cam.zoom;
+        return;
+      }
+      if (t.long && this.draw.box) { this.draw.box.x1 = p[0]; this.draw.box.y1 = p[1]; return; }
+      if (!t.moved && Math.hypot(p[0] - t.sx, p[1] - t.sy) > 9) { t.moved = true; clearTimeout(t.timer); }
+      if (t.moved) {
+        R.cam.x = t.camX - (p[0] - t.sx) / R.cam.zoom;
+        R.cam.y = t.camY - (p[1] - t.sy) / R.cam.zoom;
+      }
+    });
+    const end = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' || !pts.has(e.pointerId)) return;
+      const p = pts.get(e.pointerId)!;
+      pts.delete(e.pointerId);
+      if (!t) return;
+      if (pts.size === 1) {
+        // 두 손가락 → 한 손가락: 남은 손가락 기준으로 이어서 이동
+        const [q] = [...pts.values()];
+        t.sx = q[0]; t.sy = q[1]; t.camX = R.cam.x; t.camY = R.cam.y; t.pinch = null;
+        return;
+      }
+      if (pts.size > 0) return;
+      clearTimeout(t.timer);
+      const done = t;
+      t = null;
+      if (e.type === 'pointercancel') { this.draw.box = null; return; }
+      if (done.long) {
+        const box = this.draw.box;
+        this.draw.box = null;
+        if (box && Math.hypot(box.x1 - box.x0, box.y1 - box.y0) > 12) this.clickAt(p[0], p[1], box, true);
+        return;
+      }
+      if (!done.moved) this.tap(p[0], p[1], e);
+    };
+    this.on(canvas, 'pointerup', end);
+    this.on(canvas, 'pointercancel', end);
+  }
+
+  private ownDivisionAt(sx: number, sy: number): Division | null {
+    const me = this.world.playerId;
+    const [wx, wy] = this.renderer.toWorld(sx, sy);
+    const r = Math.max(3, 22 / this.renderer.cam.zoom);
+    let best: Division | null = null, bd = r;
+    for (const s of this.world.soldiers) {
+      if (s.nation !== me) continue;
+      const d = Math.hypot(s.x - wx, s.y - wy);
+      if (d < bd) { bd = d; best = s.div; }
+    }
+    return best;
+  }
+
+  private tap(x: number, y: number, e: PointerEvent) {
+    if (!this.started) {
+      const [wx, wy] = this.renderer.toWorld(x, y);
+      const o = this.ownerAt(wx, wy);
+      if (o >= 0) this.chooseSlot(o);
+      return;
+    }
+    if (this.world.over) return;
+    if (this.rallyMode || this.draw.frontMode) { this.clickAt(x, y, null, false); return; }
+    const hit = this.ownDivisionAt(x, y);
+    if (hit) {
+      // 탭할 때마다 선택에 추가/제거 (여러 부대 선택)
+      if (this.draw.selected.has(hit)) this.draw.selected.delete(hit); else this.draw.selected.add(hit);
+      this.updateHud();
+      return;
+    }
+    const sel = this.selectedList();
+    if (sel.length) {
+      const [wx, wy] = this.renderer.toWorld(x, y);
+      this.exec({ c: 'move', divs: this.ids(sel), x: wx, y: wy });
+      this.draw.moveMarker = { x: wx, y: wy, t: this.world.time };
+      return;
+    }
+    // 아무것도 선택 안 했으면 정보 보기 (툴팁 + 외교 창)
+    this.updateTip(e);
+    const tip = this.$('.fl-tip');
+    clearTimeout((tip as unknown as { _t: number })._t);
+    (tip as unknown as { _t: number })._t = window.setTimeout(() => tip.classList.add('hidden'), 2500);
+    this.clickAt(x, y, null, false);
   }
 
   private ownerAt(wx: number, wy: number) {
@@ -717,7 +869,7 @@ class Game {
       const counts = [0, 0, 0];
       let men = 0;
       for (const d of sel) { counts[d.type]++; men += d.soldiers.length; }
-      info.innerHTML = `<b>선택 ${sel.length}개 부대</b> · 병력 ${men} · ` +
+      info.innerHTML = `<button class="mini" data-cmd="clear">✖ 해제</button> <b>선택 ${sel.length}개 부대</b> · 병력 ${men} · ` +
         counts.map((c, t) => (c ? `${UNIT_ICON[t]} ${STATS[t as UnitType].short} ${c}` : '')).filter(Boolean).join(' · ');
     }
     this.renderProposals();
@@ -791,6 +943,7 @@ class Game {
     for (const s of ['.fl-top', '.fl-side', '.fl-bottom']) this.$(s).classList.add('hidden');
     this.$('.fl-log').innerHTML = '';
     this.started = false;
+    this.el.classList.remove('fl-started');
     this.submitted = false;
     this.newWorld();
     this.renderer.fit();
@@ -930,6 +1083,7 @@ class Game {
     this.draw.selected.clear();
     this.$('.fl-multi').classList.add('hidden');
     this.started = true;
+    this.el.classList.add('fl-started');
     this.submitted = false;
     for (const sel of ['.fl-top', '.fl-side', '.fl-bottom']) this.$(sel).classList.remove('hidden');
     const cap = this.world.cities[this.world.player.capital];

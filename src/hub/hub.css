@@ -120,3 +120,18 @@
 #game-title:empty { display: none; }
 body.play .logo .tagline { display: none; }
 body.play .hero, body.play #hub-view { display: none; }
+
+/* 게임 화면: 작은 화면에서는 상단 바를 얇게 */
+@media (max-width: 900px), (max-height: 560px) {
+  body.play .topbar { padding: 4px 10px; }
+  body.play .logo { font-size: 14px; gap: 6px; }
+  body.play .logo .star { font-size: 16px; }
+  body.play #game-title { font-size: 13px; }
+  body.play .user-chip { padding: 3px 8px 3px 3px; font-size: 12px; }
+  body.play .user-chip .avatar { width: 22px; height: 22px; font-size: 11px; }
+  body.play #back-btn { padding: 5px 10px; font-size: 12px; }
+}
+@media (max-width: 520px) {
+  body.play .logo { font-size: 0; }
+  body.play .logo .star, body.play #game-title { font-size: 14px; }
+}
