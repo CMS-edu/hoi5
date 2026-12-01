@@ -1,5 +1,5 @@
 body.play { display: flex; flex-direction: column; min-height: 100%; }
-.game-root { flex: 1; display: flex; position: relative; }
+.game-root { flex: 1; display: flex; position: relative; min-height: 0; }
 
 .coming-soon {
   margin: auto; max-width: 560px; padding: 48px 16px; text-align: center;

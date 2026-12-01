@@ -43,9 +43,10 @@ export const GAMES: GameInfo[] = [
     platform: 'PC',
     emoji: '🗺️',
     gradient: ['#1e3a8a', '#9a3412'],
-    status: 'dev',
+    status: 'ready',
     scoreLabel: '최고 점수',
     higherIsBetter: true,
+    load: () => import('../games/frontline').then((m) => m.default),
   },
   {
     id: 'royale',
@@ -92,15 +93,15 @@ export const GAMES: GameInfo[] = [
   {
     id: 'quiz100',
     title: '대전과학고 100분의 1',
-    genre: '100인 서바이벌 퀴즈',
-    tagline: '100명 중 마지막 1명이 되어라',
+    genre: '선택형 인생 시뮬레이션',
+    tagline: '내 선택이 과학고 3년을 바꾼다',
     description:
-      '나와 AI 학생 99명이 함께 문제를 풉니다. 틀리면 탈락! 교과 선생님들이 직접 출제하는 문제를 끝까지 맞혀 최후의 1인이 되세요.',
+      '입학식부터 졸업식까지, 매 순간의 선택이 당신의 과학고 생활을 바꿉니다. 밤샘 공부? 동아리? 기숙사 탈출?! 선생님들과 얽히며 100가지 엔딩 중 단 하나의 미래에 도착하세요.',
     platform: 'PC · 모바일',
-    emoji: '💯',
+    emoji: '🎲',
     gradient: ['#0369a1', '#4f46e5'],
     status: 'dev',
-    scoreLabel: '최고 라운드',
+    scoreLabel: '모은 엔딩 수',
     higherIsBetter: true,
   },
 ];

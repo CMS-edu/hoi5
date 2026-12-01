@@ -1,0 +1,1098 @@
+// 한반도 전선 시뮬레이션. 렌더링과 분리된 순수 로직 (고정 틱, 시드 RNG).
+import { generateMap, isPlayable, type GameMap } from '../map/mapgen';
+import type { Teacher } from '../../../data/teachers';
+import {
+  CAPTURE, CITY, COMBAT, DAMAGE_MULT, DIFFICULTY, ECONOMY, GAME_LENGTH, STATS, TICK, UnitType,
+  type Difficulty,
+} from './constants';
+import { Pathfinder } from './nav';
+import { MinHeap, Rng, josa } from './util';
+import { NATION_SUFFIXES, quoteFor } from './flavor';
+
+export const MAX_NATIONS = 8;
+const CS = 8; // 공간 해시 칸 크기(타일)
+
+export const NATION_COLORS: Array<[number, number, number]> = [
+  [62, 139, 255], [229, 72, 77], [48, 164, 108], [245, 190, 40],
+  [142, 78, 198], [247, 107, 21], [18, 165, 148], [214, 64, 159],
+];
+
+export interface Nation {
+  id: number;
+  name: string;
+  leader: Teacher | null;
+  isPlayer: boolean;
+  color: [number, number, number];
+  css: string;
+  capital: number; // city id
+  alive: boolean;
+  money: number;
+  manpower: number;
+  moneyRate: number;
+  manpowerRate: number;
+  incomeMult: number;
+  tiles: number;
+  cities: number;
+  queue: UnitType[];
+  buildProgress: number;
+  cx: number;
+  cy: number;
+  strength: number;
+  typeCounts: [number, number, number];
+  kills: number;
+  losses: number;
+  aiNext: number;
+  fallenAt: number;
+}
+
+export interface City {
+  id: number;
+  name: string;
+  x: number;
+  y: number;
+  tile: number;
+  owner: number;
+  startCapital: boolean;
+  garrison: number;
+  maxGarrison: number;
+  /** 포위 중인 세력 (-1 = 없음) */
+  siegeBy: number;
+  turretCd: number;
+}
+
+export interface Soldier {
+  nation: number;
+  div: Division;
+  type: UnitType;
+  x: number;
+  y: number;
+  hp: number;
+  cd: number;
+  target: Soldier | null;
+  targetDist: number;
+  retarget: number;
+  slot: number;
+  alive: boolean;
+  stuck: number;
+}
+
+export interface Division {
+  id: number;
+  nation: number;
+  type: UnitType;
+  soldiers: Soldier[];
+  /** 부대 기준점(앵커) */
+  x: number;
+  y: number;
+  /** 병사 평균 위치 */
+  cx: number;
+  cy: number;
+  path: Array<[number, number]> | null;
+  pathI: number;
+  goalX: number;
+  goalY: number;
+  fx: number;
+  fy: number;
+  front: Front | null;
+  engaged: boolean;
+  idle: number;
+  reinforceT: number;
+  alive: boolean;
+}
+
+export interface Front {
+  id: number;
+  nation: number;
+  enemy: number;
+  divisions: Division[];
+  offensive: boolean;
+  /** 렌더링용: 부대별 담당 지점 */
+  points: Array<[number, number]>;
+}
+
+export interface Shot { x1: number; y1: number; x2: number; y2: number; type: UnitType; t: number; }
+export type EventKind = 'info' | 'city' | 'capital' | 'player';
+export interface GameEvent { t: number; text: string; kind: EventKind; quote?: string; }
+
+export interface SetupOptions {
+  seed: number;
+  playerSlot: number; // 시작 수도 인덱스(0..7)
+  playerName: string;
+  difficulty: Difficulty;
+  leaders: Teacher[]; // AI 지도자 후보 (섞인 상태)
+}
+
+interface BorderList { tiles: number[]; dx: number[]; dy: number[]; }
+
+export class World {
+  map: GameMap;
+  W: number;
+  H: number;
+  owner: Int8Array;
+  supplied: Uint8Array;
+  cityAt: Int16Array;
+  nations: Nation[] = [];
+  cities: City[];
+  divisions: Division[] = [];
+  soldiers: Soldier[] = [];
+  fronts: Front[] = [];
+  shots: Shot[] = [];
+  events: GameEvent[] = [];
+  time = 0;
+  over = false;
+  winner = -1;
+  rng: Rng;
+  nav: Pathfinder;
+  difficulty: Difficulty;
+  playerId: number;
+
+  // 렌더러용 변경 타일
+  private dirtyFlag: Uint8Array;
+  private dirty: number[] = [];
+
+  // 공간 해시
+  private GW: number;
+  private GH: number;
+  private head: Int32Array;
+  private next = new Int32Array(1024);
+  private cellCount: Uint16Array;
+
+  borders = new Map<number, BorderList>();
+  borderLen: number[][] = [];
+
+  private nextId = 1;
+  private captureT = 0;
+  private secondT = 0;
+  private bfsQueue: Int32Array;
+
+  constructor(opts: SetupOptions) {
+    this.map = generateMap();
+    this.W = this.map.W;
+    this.H = this.map.H;
+    const N = this.W * this.H;
+    this.owner = new Int8Array(N).fill(-1);
+    this.supplied = new Uint8Array(N);
+    this.dirtyFlag = new Uint8Array(N);
+    this.cityAt = new Int16Array(N).fill(-1);
+    this.bfsQueue = new Int32Array(N);
+    this.rng = new Rng(opts.seed);
+    this.nav = new Pathfinder(this.map);
+    this.difficulty = opts.difficulty;
+    this.GW = Math.ceil(this.W / CS);
+    this.GH = Math.ceil(this.H / CS);
+    this.head = new Int32Array(this.GW * this.GH);
+    this.cellCount = new Uint16Array(this.GW * this.GH * MAX_NATIONS);
+
+    this.cities = this.map.cities.map((c) => {
+      const max = c.startCapital ? CITY.capitalGarrison : CITY.cityGarrison;
+      return { ...c, owner: -1, garrison: max, maxGarrison: max, siegeBy: -1, turretCd: 0 };
+    });
+    for (const c of this.cities) this.cityAt[c.tile] = c.id;
+
+    // ── 세력 생성 ──
+    const capitals = this.cities.filter((c) => c.startCapital);
+    const suffixes = this.rng.shuffle([...NATION_SUFFIXES]);
+    let leaderI = 0;
+    capitals.forEach((cap, id) => {
+      const isPlayer = id === opts.playerSlot;
+      const leader = isPlayer ? null : opts.leaders[leaderI++ % opts.leaders.length];
+      const color = NATION_COLORS[id];
+      this.nations.push({
+        id,
+        name: isPlayer ? `${opts.playerName} 연합` : `${leader!.name} ${suffixes[id % suffixes.length]}`,
+        leader,
+        isPlayer,
+        color,
+        css: `rgb(${color.join(',')})`,
+        capital: cap.id,
+        alive: true,
+        money: ECONOMY.startMoney,
+        manpower: ECONOMY.startManpower,
+        moneyRate: 0,
+        manpowerRate: 0,
+        incomeMult: isPlayer ? 1 : DIFFICULTY[opts.difficulty].aiIncome,
+        tiles: 0,
+        cities: 0,
+        queue: [],
+        buildProgress: 0,
+        cx: cap.x,
+        cy: cap.y,
+        strength: 0,
+        typeCounts: [0, 0, 0],
+        kills: 0,
+        losses: 0,
+        aiNext: 1 + id * 0.25,
+        fallenAt: -1,
+      });
+    });
+    this.playerId = opts.playerSlot;
+    this.borderLen = this.nations.map(() => this.nations.map(() => 0));
+
+    this.partitionTerritory(capitals);
+
+    // ── 초기 부대 ──
+    for (const n of this.nations) {
+      const cap = this.cities[n.capital];
+      const start = [UnitType.Infantry, UnitType.Infantry, UnitType.Infantry, UnitType.Armor, UnitType.Artillery];
+      start.forEach((t, k) => {
+        const a = (k / start.length) * Math.PI * 2;
+        this.spawnDivision(n.id, t, cap.x + Math.cos(a) * 6, cap.y + Math.sin(a) * 6);
+      });
+    }
+    this.updateEconomy(0);
+    this.scanBorders();
+    this.updateSupply();
+  }
+
+  // ───────────────────────── 초기 영토: 지형 가중 보로노이 ─────────────────────────
+  private partitionTerritory(capitals: City[]) {
+    const { W, H } = this;
+    const dist = new Float64Array(W * H).fill(Infinity);
+    const heap = new MinHeap();
+    capitals.forEach((c, id) => {
+      dist[c.tile] = 0;
+      this.owner[c.tile] = id;
+      heap.push(0, c.tile);
+    });
+    while (heap.size) {
+      const i = heap.pop();
+      const d = heap.lastPri;
+      if (d > dist[i]) continue;
+      const x = i % W, y = (i / W) | 0;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        const j = ny * W + nx;
+        if (!isPlayable(this.map.kind[j])) continue;
+        const nd = d + 1 / this.map.speed[j] + (this.map.defense[j] > 0.2 ? 1.5 : 0);
+        if (nd < dist[j]) {
+          dist[j] = nd;
+          this.owner[j] = this.owner[i];
+          heap.push(nd, j);
+        }
+      }
+    }
+    for (let i = 0; i < this.owner.length; i++) {
+      const o = this.owner[i];
+      if (o >= 0) this.nations[o].tiles++;
+    }
+    for (const c of this.cities) {
+      c.owner = this.owner[c.tile];
+      if (c.owner >= 0) this.nations[c.owner].cities++;
+    }
+  }
+
+  // ───────────────────────── 공개 API ─────────────────────────
+  get player() { return this.nations[this.playerId]; }
+
+  takeDirty(cb: (tile: number) => void) {
+    for (const t of this.dirty) { this.dirtyFlag[t] = 0; cb(t); }
+    this.dirty.length = 0;
+  }
+
+  canAfford(n: Nation, type: UnitType) {
+    const s = STATS[type];
+    return n.money >= s.cost && n.manpower >= s.manpower;
+  }
+
+  enqueue(nationId: number, type: UnitType): boolean {
+    const n = this.nations[nationId];
+    if (!n.alive || !this.canAfford(n, type) || n.queue.length >= 5) return false;
+    n.money -= STATS[type].cost;
+    n.manpower -= STATS[type].manpower;
+    n.queue.push(type);
+    return true;
+  }
+
+  /** 지점으로 이동(공격 이동). 전선 배치에서 해제된다. */
+  orderMove(divs: Division[], tx: number, ty: number) {
+    // 여러 부대면 목표 주변으로 퍼뜨린다
+    const k = divs.length;
+    divs.forEach((d, i) => {
+      this.leaveFront(d);
+      const off = k > 1 ? (i - (k - 1) / 2) * 7 : 0;
+      // 부대 진행 방향의 수직으로 펼침
+      const dx = tx - d.x, dy = ty - d.y;
+      const len = Math.hypot(dx, dy) || 1;
+      let gx = tx + (-dy / len) * off, gy = ty + (dx / len) * off;
+      if (!this.nav.passable(gx, gy)) { gx = tx; gy = ty; }
+      this.setGoal(d, gx, gy, true);
+    });
+  }
+
+  orderHold(divs: Division[]) {
+    for (const d of divs) {
+      this.leaveFront(d);
+      d.path = null;
+      d.goalX = d.x; d.goalY = d.y;
+    }
+  }
+
+  assignFront(divs: Division[], enemy: number): Front | null {
+    if (!divs.length) return null;
+    const nation = divs[0].nation;
+    if (enemy === nation || !this.nations[enemy]?.alive) return null;
+    let f = this.fronts.find((fr) => fr.nation === nation && fr.enemy === enemy);
+    if (!f) {
+      f = { id: this.nextId++, nation, enemy, divisions: [], offensive: false, points: [] };
+      this.fronts.push(f);
+    }
+    for (const d of divs) {
+      if (d.front === f) continue;
+      this.leaveFront(d);
+      d.front = f;
+      f.divisions.push(d);
+    }
+    this.updateFront(f);
+    return f;
+  }
+
+  leaveFront(d: Division) {
+    const f = d.front;
+    if (!f) return;
+    f.divisions = f.divisions.filter((x) => x !== d);
+    d.front = null;
+    if (!f.divisions.length) this.fronts = this.fronts.filter((x) => x !== f);
+  }
+
+  setOffensive(f: Front, on: boolean) {
+    f.offensive = on;
+    this.updateFront(f);
+  }
+
+  divisionsOf(nation: number) { return this.divisions.filter((d) => d.nation === nation); }
+
+  score(n: Nation) {
+    return Math.round((n.tiles / this.map.landCount) * 1000 + n.cities * 25 + (n.alive ? 150 : 0));
+  }
+
+  ranking() {
+    return [...this.nations].sort((a, b) =>
+      (b.alive ? 1 : 0) - (a.alive ? 1 : 0) || this.score(b) - this.score(a) || b.fallenAt - a.fallenAt);
+  }
+
+  // ───────────────────────── 부대 ─────────────────────────
+  spawnDivision(nation: number, type: UnitType, x: number, y: number): Division {
+    const d: Division = {
+      id: this.nextId++, nation, type, soldiers: [], x, y, cx: x, cy: y,
+      path: null, pathI: 0, goalX: x, goalY: y, fx: 0, fy: -1, front: null,
+      engaged: false, idle: 0, reinforceT: ECONOMY.reinforceInterval, alive: true,
+    };
+    if (!this.nav.passable(x, y)) {
+      const c = this.cities[this.nations[nation].capital];
+      d.x = d.goalX = c.x; d.y = d.goalY = c.y;
+    }
+    const n = STATS[type].divisionSize;
+    for (let i = 0; i < n; i++) this.addSoldier(d, d.x + this.rng.range(-3, 3), d.y + this.rng.range(-3, 3));
+    this.divisions.push(d);
+    return d;
+  }
+
+  private addSoldier(d: Division, x: number, y: number) {
+    if (!this.nav.passable(x, y)) { x = d.x; y = d.y; }
+    const s: Soldier = {
+      nation: d.nation, div: d, type: d.type, x, y, hp: STATS[d.type].hp, cd: this.rng.range(0, 1),
+      target: null, targetDist: 0, retarget: this.rng.range(0, 0.3), slot: d.soldiers.length, alive: true, stuck: 0,
+    };
+    d.soldiers.push(s);
+    this.soldiers.push(s);
+  }
+
+  private setGoal(d: Division, gx: number, gy: number, force = false) {
+    // 목표가 조금만 바뀌면 경로 재계산 없이 끝점만 갱신
+    if (!force && d.path && Math.hypot(gx - d.goalX, gy - d.goalY) < 6) {
+      d.path[d.path.length - 1] = [gx, gy];
+      d.goalX = gx; d.goalY = gy;
+      return;
+    }
+    if (!force && !d.path && Math.hypot(gx - d.x, gy - d.y) < 2.5) return;
+    const path = this.nav.find(d.x, d.y, gx, gy);
+    if (!path) return;
+    d.path = path;
+    d.pathI = 0;
+    d.goalX = gx; d.goalY = gy;
+    d.idle = 0;
+  }
+
+  private slotPos(d: Division, slot: number): [number, number] {
+    const n = STATS[d.type].divisionSize;
+    const ranks = n > 6 ? 2 : 1;
+    const cols = Math.ceil(n / ranks);
+    const sp = d.type === UnitType.Armor ? 3 : 2.4;
+    const col = slot % cols, rank = Math.floor(slot / cols);
+    const lat = (col - (cols - 1) / 2) * sp;
+    const back = rank * sp + (d.type === UnitType.Artillery ? 5 : 0);
+    let x = d.x + -d.fy * lat - d.fx * back;
+    let y = d.y + d.fx * lat - d.fy * back;
+    if (!this.nav.passable(x, y)) { x = d.x; y = d.y; }
+    return [x, y];
+  }
+
+  // ───────────────────────── 메인 틱 ─────────────────────────
+  step() {
+    if (this.over) return;
+    const dt = TICK;
+    this.time += dt;
+
+    this.buildSpatial();
+    this.updateSoldiers(dt);
+    this.updateDivisions(dt);
+
+    this.captureT += dt;
+    if (this.captureT >= CAPTURE.interval) {
+      this.captureT -= CAPTURE.interval;
+      this.capture();
+      this.updateCities(CAPTURE.interval);
+    }
+
+    for (const n of this.nations) if (n.alive) this.updateProduction(n, dt);
+
+    this.secondT += dt;
+    if (this.secondT >= 1) {
+      this.secondT -= 1;
+      this.updateEconomy(1);
+      this.updateSupply();
+      this.scanBorders();
+      for (const f of [...this.fronts]) this.updateFront(f);
+    }
+
+    this.thinkAI();
+    this.cleanup();
+    this.checkEnd();
+  }
+
+  private buildSpatial() {
+    const { GW } = this;
+    this.head.fill(-1);
+    this.cellCount.fill(0);
+    if (this.next.length < this.soldiers.length) this.next = new Int32Array(this.soldiers.length * 2);
+    for (let i = 0; i < this.soldiers.length; i++) {
+      const s = this.soldiers[i];
+      if (!s.alive) continue;
+      const c = ((s.y / CS) | 0) * GW + ((s.x / CS) | 0);
+      this.next[i] = this.head[c];
+      this.head[c] = i;
+      this.cellCount[c * MAX_NATIONS + s.nation]++;
+    }
+  }
+
+  /** 반경 안의 병사들을 순회 */
+  private forNear(x: number, y: number, r: number, cb: (s: Soldier) => void) {
+    const { GW, GH } = this;
+    const x0 = Math.max(0, ((x - r) / CS) | 0), x1 = Math.min(GW - 1, ((x + r) / CS) | 0);
+    const y0 = Math.max(0, ((y - r) / CS) | 0), y1 = Math.min(GH - 1, ((y + r) / CS) | 0);
+    for (let cy = y0; cy <= y1; cy++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        for (let i = this.head[cy * GW + cx]; i !== -1; i = this.next[i]) cb(this.soldiers[i]);
+      }
+    }
+  }
+
+  private presence(tileX: number, tileY: number, nation: number): number {
+    const { GW, GH } = this;
+    const cx = (tileX / CS) | 0, cy = (tileY / CS) | 0;
+    let sum = 0;
+    for (let y = Math.max(0, cy - 1); y <= Math.min(GH - 1, cy + 1); y++) {
+      for (let x = Math.max(0, cx - 1); x <= Math.min(GW - 1, cx + 1); x++) {
+        sum += this.cellCount[(y * GW + x) * MAX_NATIONS + nation];
+      }
+    }
+    return sum;
+  }
+
+  private findTarget(s: Soldier): Soldier | null {
+    const st = STATS[s.type];
+    const r = st.range + COMBAT.aggroExtra;
+    let best: Soldier | null = null, bestScore = Infinity, bestD = 0;
+    const mult = DAMAGE_MULT[s.type];
+    this.forNear(s.x, s.y, r, (o) => {
+      if (o.nation === s.nation || !o.alive) return;
+      const d = Math.hypot(o.x - s.x, o.y - s.y);
+      if (d > r || d < st.minRange) return;
+      const score = d / mult[o.type] + (d > st.range ? 6 : 0);
+      if (score < bestScore) { bestScore = score; best = o; bestD = d; }
+    });
+    s.targetDist = bestD;
+    return best;
+  }
+
+  private updateSoldiers(dt: number) {
+    const W = this.W;
+    for (const s of this.soldiers) {
+      if (!s.alive) continue;
+      const st = STATS[s.type];
+      const d = s.div;
+      s.cd -= dt;
+      s.retarget -= dt;
+      if (s.target && !s.target.alive) s.target = null;
+      if (s.retarget <= 0 || (!s.target && s.retarget < 0.15)) {
+        s.retarget = 0.3 + this.rng.next() * 0.15;
+        s.target = this.findTarget(s);
+      }
+
+      let mx = 0, my = 0, want = false;
+      const t = s.target;
+      if (t) {
+        const dist = Math.hypot(t.x - s.x, t.y - s.y);
+        s.targetDist = dist;
+        if (dist <= st.range && dist >= st.minRange) {
+          if (s.cd <= 0) this.fire(s, t);
+        } else if (dist < st.minRange) {
+          // 포병: 너무 가까우면 물러난다
+          mx = s.x - t.x; my = s.y - t.y; want = true;
+        } else if (d.engaged || !d.path) {
+          mx = t.x - s.x; my = t.y - s.y; want = true;
+        }
+      }
+      if (!want && !(t && s.targetDist <= st.range)) {
+        const [px, py] = this.slotPos(d, s.slot);
+        mx = px - s.x; my = py - s.y;
+        want = mx * mx + my * my > 0.25;
+      }
+
+      // 분리(겹침 방지)
+      let sx = 0, sy = 0;
+      this.forNear(s.x, s.y, 1.4, (o) => {
+        if (o === s || !o.alive) return;
+        const dx = s.x - o.x, dy = s.y - o.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < 1.6 && d2 > 1e-6) { const k = (1.6 - d2) / 1.6; sx += dx * k; sy += dy * k; }
+      });
+
+      const tile = (s.y | 0) * W + (s.x | 0);
+      const tsp = this.map.speed[tile] || 0.5;
+      const speed = st.speed * (tsp < 1 ? tsp ** st.mountainPenalty : 1);
+      let vx = sx * 1.5, vy = sy * 1.5;
+      if (want) {
+        const len = Math.hypot(mx, my);
+        const v = Math.min(speed, len / dt);
+        vx += (mx / len) * v; vy += (my / len) * v;
+      }
+      if (vx === 0 && vy === 0) { s.stuck = 0; continue; }
+      const nx = s.x + vx * dt, ny = s.y + vy * dt;
+      if (this.nav.passable(nx, ny)) { s.x = nx; s.y = ny; s.stuck = 0; }
+      else if (this.nav.passable(nx, s.y)) { s.x = nx; }
+      else if (this.nav.passable(s.x, ny)) { s.y = ny; }
+      else if (want) {
+        s.stuck += dt;
+        if (s.stuck > 1.5) { s.x = d.x + this.rng.range(-1, 1); s.y = d.y + this.rng.range(-1, 1); s.stuck = 0; }
+      }
+    }
+  }
+
+  private fire(s: Soldier, t: Soldier) {
+    const st = STATS[s.type];
+    s.cd = st.cooldown * this.rng.range(0.9, 1.15);
+    this.shots.push({ x1: s.x, y1: s.y, x2: t.x, y2: t.y, type: s.type, t: this.time });
+    if (this.rng.next() > COMBAT.hitChance) return;
+    const W = this.W;
+    const myTile = (s.y | 0) * W + (s.x | 0);
+    let atk = st.atk * this.rng.range(0.85, 1.15);
+    if (!this.supplied[myTile] || this.owner[myTile] !== s.nation) {
+      // 적지 깊숙이 들어가도 바로 아군 영토와 이어져 있으면 괜찮다
+      if (!this.nearSupplied(s.x, s.y, s.nation)) atk *= COMBAT.unsuppliedAtk;
+    }
+    if (this.map.kind[myTile] === 3) atk *= 0.75; // 강을 건너며 공격
+    const apply = (o: Soldier, k: number) => {
+      const tt = (o.y | 0) * W + (o.x | 0);
+      let def = Math.max(-0.2, this.map.defense[tt]);
+      if (o.div.idle > COMBAT.entrenchTime) def += COMBAT.entrenchDef;
+      const ci = this.cityAt[tt];
+      if (ci >= 0 && this.nations[o.nation].capital === ci) def += COMBAT.capitalDef;
+      o.hp -= (atk * k * DAMAGE_MULT[s.type][o.type]) / (1 + def);
+      if (o.hp <= 0 && o.alive) {
+        o.alive = false;
+        this.nations[s.nation].kills++;
+        this.nations[o.nation].losses++;
+      }
+    };
+    apply(t, 1);
+    if (st.splash > 0) {
+      this.forNear(t.x, t.y, st.splash, (o) => {
+        if (o !== t && o.alive && o.nation !== s.nation && Math.hypot(o.x - t.x, o.y - t.y) <= st.splash) apply(o, 0.5);
+      });
+    }
+  }
+
+  private nearSupplied(x: number, y: number, nation: number) {
+    const W = this.W;
+    for (let dy = -3; dy <= 3; dy += 3) for (let dx = -3; dx <= 3; dx += 3) {
+      const xx = (x + dx) | 0, yy = (y + dy) | 0;
+      if (xx < 0 || yy < 0 || xx >= W || yy >= this.H) continue;
+      const i = yy * W + xx;
+      if (this.owner[i] === nation && this.supplied[i]) return true;
+    }
+    return false;
+  }
+
+  private updateDivisions(dt: number) {
+    for (const d of this.divisions) {
+      d.soldiers = d.soldiers.filter((s) => s.alive);
+      if (!d.soldiers.length) { d.alive = false; continue; }
+      d.soldiers.forEach((s, i) => (s.slot = i));
+      let cx = 0, cy = 0, engagedN = 0, lag = 0;
+      const st = STATS[d.type];
+      for (const s of d.soldiers) {
+        cx += s.x; cy += s.y;
+        if (s.target && s.targetDist <= st.range + 1) engagedN++;
+        const [px, py] = this.slotPos(d, s.slot);
+        if (Math.hypot(px - s.x, py - s.y) > 7) lag++;
+      }
+      const n = d.soldiers.length;
+      d.cx = cx / n; d.cy = cy / n;
+      d.engaged = engagedN >= Math.max(1, n * 0.25);
+
+      if (d.path && !d.engaged) {
+        const [wx, wy] = d.path[d.pathI];
+        const dx = wx - d.x, dy = wy - d.y;
+        const len = Math.hypot(dx, dy);
+        const tile = (d.y | 0) * this.W + (d.x | 0);
+        const tsp = this.map.speed[tile] || 0.5;
+        let speed = st.speed * (tsp < 1 ? tsp ** st.mountainPenalty : 1) * 0.92;
+        if (lag > n / 2) speed *= 0.25; // 낙오병을 기다린다
+        if (len < 0.5) {
+          if (++d.pathI >= d.path.length) { d.path = null; }
+        } else {
+          const step = Math.min(len, speed * dt);
+          d.x += (dx / len) * step; d.y += (dy / len) * step;
+          // 방향은 부드럽게 회전
+          d.fx += ((dx / len) - d.fx) * 0.08; d.fy += ((dy / len) - d.fy) * 0.08;
+          const fl = Math.hypot(d.fx, d.fy) || 1;
+          d.fx /= fl; d.fy /= fl;
+        }
+        d.idle = 0;
+      } else if (!d.engaged) {
+        d.idle += dt;
+      }
+
+      // 보충
+      d.reinforceT -= dt;
+      if (d.reinforceT <= 0) {
+        d.reinforceT = ECONOMY.reinforceInterval;
+        const nation = this.nations[d.nation];
+        const tile = (d.y | 0) * this.W + (d.x | 0);
+        const perMoney = st.cost / st.divisionSize * 0.6;
+        if (n < st.divisionSize && !d.engaged && this.owner[tile] === d.nation && this.supplied[tile] &&
+            nation.manpower >= 1 && nation.money >= perMoney) {
+          nation.manpower -= 1;
+          nation.money -= perMoney;
+          // 후방(앵커 뒤쪽)에서 합류
+          this.addSoldier(d, d.x - d.fx * 4 + this.rng.range(-2, 2), d.y - d.fy * 4 + this.rng.range(-2, 2));
+        }
+      }
+    }
+  }
+
+  private cleanup() {
+    if (this.soldiers.some((s) => !s.alive)) this.soldiers = this.soldiers.filter((s) => s.alive);
+    if (this.divisions.some((d) => !d.alive)) {
+      for (const d of this.divisions) {
+        if (d.alive || !d.front) continue;
+        const f = d.front;
+        this.leaveFront(d);
+        if (!f.divisions.length && this.nations[f.nation].isPlayer && this.nations[f.nation].alive && this.nations[f.enemy].alive) {
+          this.pushEvent(`⚠️ ${this.nations[f.enemy].name} 방면 전선이 붕괴했습니다! 부대가 모두 전멸했어요`, 'player');
+        }
+      }
+      this.divisions = this.divisions.filter((d) => d.alive);
+    }
+    // 시각 효과 정리
+    const cutoff = this.time - 0.5;
+    if (this.shots.length && this.shots[0].t < cutoff) this.shots = this.shots.filter((s) => s.t >= cutoff);
+    if (this.shots.length > 1500) this.shots = this.shots.slice(-1500);
+  }
+
+  // ───────────────────────── 점령 ─────────────────────────
+  private capture() {
+    const { W, H } = this;
+    const owner = this.owner;
+    const rng = this.rng;
+    for (const s of this.soldiers) {
+      if (!s.alive) continue;
+      const st = STATS[s.type];
+      const me = s.nation;
+      for (let k = 0; k < CAPTURE.samples; k++) {
+        const a = rng.next() * Math.PI * 2, r = Math.sqrt(rng.next()) * st.captureRadius;
+        const x = (s.x + Math.cos(a) * r) | 0, y = (s.y + Math.sin(a) * r) | 0;
+        if (x < 1 || y < 1 || x >= W - 1 || y >= H - 1) continue;
+        const t = y * W + x;
+        const o = owner[t];
+        if (o === me || o < 0) continue;
+        if (this.cityAt[t] >= 0) continue; // 도시는 포위(updateCities)로만 점령
+        // 내 땅과 맞닿은 타일만 (전선이 한 칸씩 밀린다)
+        const adj = (owner[t - 1] === me ? 1 : 0) + (owner[t + 1] === me ? 1 : 0) +
+          (owner[t - W] === me ? 1 : 0) + (owner[t + W] === me ? 1 : 0);
+        if (!adj) continue;
+        if (adj === 4) { this.setOwner(t, me); continue; } // 고립된 한 칸은 바로 흡수
+        const sn = this.presence(x, y, me);
+        const so = this.presence(x, y, o);
+        const def = Math.max(0, this.map.defense[t]);
+        const p = (CAPTURE.baseRate * st.capture * sn * (adj >= 3 ? 2 : 1)) / (sn + 2.2 * so) / (1 + def);
+        if (rng.next() < p) this.setOwner(t, me);
+      }
+    }
+  }
+
+  private siegeCount = new Float64Array(MAX_NATIONS);
+
+  /** 도시 수비대: 포위 · 함락 · 방어 사격 */
+  private updateCities(dt: number) {
+    const cnt = this.siegeCount;
+    for (const c of this.cities) {
+      const o = c.owner;
+      if (o < 0) continue;
+      cnt.fill(0);
+      const r = CITY.siegeRadius;
+      this.forNear(c.x, c.y, r, (s) => {
+        if (s.alive && Math.hypot(s.x - c.x, s.y - c.y) <= r) cnt[s.nation] += STATS[s.type].capture + 0.3;
+      });
+      let att = -1, best = 0;
+      for (let n = 0; n < MAX_NATIONS; n++) if (n !== o && cnt[n] > best) { best = cnt[n]; att = n; }
+      if (att >= 0 && cnt[o] === 0) {
+        c.siegeBy = att;
+        c.garrison -= best * CITY.siegePerSoldier * dt;
+        if (c.garrison <= 0) {
+          c.garrison = c.maxGarrison * 0.4;
+          c.siegeBy = -1;
+          // 도시 주변도 함께 넘어온다
+          const cx = c.x | 0, cy = c.y | 0;
+          for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+            const t = (cy + dy) * this.W + cx + dx;
+            if (t !== c.tile && this.owner[t] === o) this.setOwner(t, att);
+          }
+          this.setOwner(c.tile, att);
+          continue;
+        }
+      } else {
+        c.siegeBy = -1;
+        c.garrison = Math.min(c.maxGarrison, c.garrison + c.maxGarrison * CITY.regen * dt);
+      }
+      // 방어 사격
+      c.turretCd -= dt;
+      if (c.turretCd <= 0 && att >= 0) {
+        c.turretCd = CITY.turretCooldown;
+        const isCap = this.nations[o].capital === c.id;
+        const dmg = isCap ? CITY.capitalDmg : CITY.cityDmg;
+        let shots = 0;
+        this.forNear(c.x, c.y, CITY.turretRange, (s) => {
+          if (shots >= 2 || !s.alive || s.nation === o || Math.hypot(s.x - c.x, s.y - c.y) > CITY.turretRange) return;
+          shots++;
+          this.shots.push({ x1: c.x, y1: c.y, x2: s.x, y2: s.y, type: UnitType.Armor, t: this.time });
+          s.hp -= dmg;
+          if (s.hp <= 0) { s.alive = false; this.nations[o].kills++; this.nations[s.nation].losses++; }
+        });
+      }
+    }
+  }
+
+  private setOwner(t: number, n: number) {
+    const prev = this.owner[t];
+    if (prev === n) return;
+    this.owner[t] = n;
+    if (prev >= 0) this.nations[prev].tiles--;
+    if (n >= 0) this.nations[n].tiles++;
+    this.markDirty(t);
+    const ci = this.cityAt[t];
+    if (ci >= 0) this.captureCity(this.cities[ci], n, prev);
+  }
+
+  private markDirty(t: number) {
+    const W = this.W;
+    for (const j of [t, t - 1, t + 1, t - W, t + W]) {
+      if (j >= 0 && j < this.dirtyFlag.length && !this.dirtyFlag[j]) { this.dirtyFlag[j] = 1; this.dirty.push(j); }
+    }
+  }
+
+  private captureCity(c: City, n: number, prev: number) {
+    c.owner = n;
+    const winner = this.nations[n];
+    if (prev >= 0) this.nations[prev].cities--;
+    winner.cities++;
+    const loser = prev >= 0 ? this.nations[prev] : null;
+    if (loser && loser.capital === c.id) {
+      this.collapse(loser, winner, c);
+    } else if (loser) {
+      this.pushEvent(`📍 ${josa(winner.name, '이', '가')} ${loser.name}의 ${josa(c.name, '을', '를')} 점령했습니다`,
+        winner.isPlayer || loser.isPlayer ? 'player' : 'city');
+    }
+  }
+
+  private collapse(loser: Nation, winner: Nation, c: City) {
+    loser.alive = false;
+    loser.fallenAt = this.time;
+    // 남은 영토·도시 합병
+    for (let i = 0; i < this.owner.length; i++) {
+      if (this.owner[i] === loser.id) { this.owner[i] = winner.id; this.markDirty(i); }
+    }
+    winner.tiles += loser.tiles;
+    loser.tiles = 0;
+    for (const city of this.cities) if (city.owner === loser.id) { city.owner = winner.id; winner.cities++; }
+    loser.cities = 0;
+    winner.money += loser.money * 0.5;
+    loser.money = 0;
+    loser.queue = [];
+    for (const d of this.divisions) if (d.nation === loser.id) { d.alive = false; for (const s of d.soldiers) s.alive = false; }
+    this.fronts = this.fronts.filter((f) => {
+      if (f.nation === loser.id) return false;
+      if (f.enemy === loser.id) { for (const d of f.divisions) d.front = null; return false; }
+      return true;
+    });
+    this.pushEvent(
+      `💥 ${josa(winner.name, '이', '가')} ${loser.name}의 수도 ${josa(c.name, '을', '를')} 함락! ${loser.name} 멸망`,
+      'capital',
+      winner.leader ? `${winner.leader.name}: “${quoteFor(winner.leader, this.rng)}”` : undefined,
+    );
+  }
+
+  pushEvent(text: string, kind: EventKind, quote?: string) {
+    this.events.push({ t: this.time, text, kind, quote });
+  }
+
+  // ───────────────────────── 경제 · 보급 · 생산 ─────────────────────────
+  private updateEconomy(dt: number) {
+    for (const n of this.nations) {
+      if (!n.alive) { n.moneyRate = n.manpowerRate = 0; continue; }
+      const capOwned = this.cities[n.capital].owner === n.id;
+      n.moneyRate = (n.tiles * ECONOMY.moneyPerTile + n.cities * ECONOMY.moneyPerCity + (capOwned ? ECONOMY.moneyCapital : 0)) * n.incomeMult;
+      n.manpowerRate = (n.tiles * ECONOMY.manpowerPerTile + n.cities * ECONOMY.manpowerPerCity + (capOwned ? ECONOMY.manpowerCapital : 0)) * n.incomeMult;
+      n.money += n.moneyRate * dt;
+      n.manpower += n.manpowerRate * dt;
+      // 전력 집계
+      n.strength = 0;
+      n.typeCounts = [0, 0, 0];
+    }
+    const value = [1, 2.4, 1.6];
+    for (const s of this.soldiers) {
+      if (!s.alive) continue;
+      const n = this.nations[s.nation];
+      n.strength += (value[s.type] * s.hp) / STATS[s.type].hp;
+      n.typeCounts[s.type]++;
+    }
+  }
+
+  private updateSupply() {
+    const { W, H, owner, supplied } = this;
+    supplied.fill(0);
+    const q = this.bfsQueue;
+    let qh = 0, qt = 0;
+    for (const c of this.cities) {
+      if (c.owner >= 0 && owner[c.tile] === c.owner) { supplied[c.tile] = 1; q[qt++] = c.tile; }
+    }
+    while (qh < qt) {
+      const i = q[qh++];
+      const o = owner[i];
+      const x = i % W;
+      if (x > 0 && owner[i - 1] === o && !supplied[i - 1]) { supplied[i - 1] = 1; q[qt++] = i - 1; }
+      if (x < W - 1 && owner[i + 1] === o && !supplied[i + 1]) { supplied[i + 1] = 1; q[qt++] = i + 1; }
+      if (i >= W && owner[i - W] === o && !supplied[i - W]) { supplied[i - W] = 1; q[qt++] = i - W; }
+      if (i < (H - 1) * W && owner[i + W] === o && !supplied[i + W]) { supplied[i + W] = 1; q[qt++] = i + W; }
+    }
+  }
+
+  private updateProduction(n: Nation, dt: number) {
+    if (!n.queue.length) { n.buildProgress = 0; return; }
+    n.buildProgress += dt * this.productionLines(n);
+    const type = n.queue[0];
+    if (n.buildProgress >= STATS[type].buildTime) {
+      n.buildProgress = 0;
+      n.queue.shift();
+      // 수도에서 생산, 수도가 없으면 아무 도시
+      let c = this.cities[n.capital];
+      if (c.owner !== n.id) c = this.cities.find((x) => x.owner === n.id) ?? c;
+      const a = this.rng.next() * Math.PI * 2;
+      const d = this.spawnDivision(n.id, type, c.x + Math.cos(a) * 4, c.y + Math.sin(a) * 4);
+      if (n.isPlayer) this.pushEvent(`🏭 ${STATS[type].name} 생산 완료`, 'info');
+      this.onDivisionSpawned?.(d);
+    }
+  }
+
+  /** 도시가 많을수록 생산 속도가 빨라진다 */
+  productionLines(n: Nation) { return 1 + Math.floor(n.cities / 3); }
+
+  /** AI가 새 부대를 배치하도록 훅 */
+  onDivisionSpawned?: (d: Division) => void;
+
+  // ───────────────────────── 국경 · 전선 ─────────────────────────
+  scanBorders() {
+    const { W, H, owner } = this;
+    this.borders.clear();
+    const sumX = new Float64Array(MAX_NATIONS), sumY = new Float64Array(MAX_NATIONS), cnt = new Float64Array(MAX_NATIONS);
+    const len = this.borderLen;
+    for (const row of len) row.fill(0);
+    const nb = [-1, 1, -W, W];
+    const ndx = [-1, 1, 0, 0], ndy = [0, 0, -1, 1];
+    for (let y = 1; y < H - 1; y++) {
+      for (let x = 1; x < W - 1; x++) {
+        const i = y * W + x;
+        const a = owner[i];
+        if (a < 0) continue;
+        if ((x & 3) === 0 && (y & 3) === 0) { sumX[a] += x; sumY[a] += y; cnt[a]++; }
+        for (let k = 0; k < 4; k++) {
+          const b = owner[i + nb[k]];
+          if (b < 0 || b === a) continue;
+          const key = a * MAX_NATIONS + b;
+          let list = this.borders.get(key);
+          if (!list) { list = { tiles: [], dx: [], dy: [] }; this.borders.set(key, list); }
+          if (list.tiles[list.tiles.length - 1] !== i) {
+            list.tiles.push(i); list.dx.push(ndx[k]); list.dy.push(ndy[k]);
+            len[a][b]++;
+          } else {
+            list.dx[list.dx.length - 1] += ndx[k]; list.dy[list.dy.length - 1] += ndy[k];
+          }
+        }
+      }
+    }
+    for (const n of this.nations) {
+      if (cnt[n.id] > 0) { n.cx = sumX[n.id] / cnt[n.id] + 0.5; n.cy = sumY[n.id] / cnt[n.id] + 0.5; }
+    }
+  }
+
+  updateFront(f: Front) {
+    const list = this.borders.get(f.nation * MAX_NATIONS + f.enemy);
+    f.divisions = f.divisions.filter((d) => d.alive);
+    if (!list || !list.tiles.length || !this.nations[f.enemy].alive || !f.divisions.length) {
+      for (const d of f.divisions) d.front = null;
+      this.fronts = this.fronts.filter((x) => x !== f);
+      f.points = [];
+      return;
+    }
+    const W = this.W;
+    const L = list.tiles.length;
+    // 주성분 축으로 국경 타일 정렬
+    let mx = 0, my = 0;
+    for (const t of list.tiles) { mx += t % W; my += (t / W) | 0; }
+    mx /= L; my /= L;
+    let sxx = 0, syy = 0, sxy = 0;
+    for (const t of list.tiles) {
+      const dx = (t % W) - mx, dy = ((t / W) | 0) - my;
+      sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
+    }
+    const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    const ax = Math.cos(ang), ay = Math.sin(ang);
+    const order = list.tiles.map((_, i) => i);
+    const proj = list.tiles.map((t) => (t % W) * ax + ((t / W) | 0) * ay);
+    order.sort((a, b) => proj[a] - proj[b]);
+    const divs = [...f.divisions].sort((a, b) => (a.x * ax + a.y * ay) - (b.x * ax + b.y * ay));
+    const k = divs.length;
+    f.points = [];
+    divs.forEach((d, i) => {
+      const from = Math.floor((i * L) / k), to = Math.max(from + 1, Math.floor(((i + 1) * L) / k));
+      let cx = 0, cy = 0, dx = 0, dy = 0;
+      for (let j = from; j < to; j++) {
+        const idx = order[j];
+        const t = list.tiles[idx];
+        cx += t % W; cy += (t / W) | 0; dx += list.dx[idx]; dy += list.dy[idx];
+      }
+      const m = to - from;
+      cx /= m; cy /= m;
+      // 구간 평균에 가장 가까운 실제 국경 타일
+      let best = list.tiles[order[from]], bd = Infinity;
+      for (let j = from; j < to; j += Math.max(1, (m / 40) | 0)) {
+        const t = list.tiles[order[j]];
+        const dd = ((t % W) - cx) ** 2 + (((t / W) | 0) - cy) ** 2;
+        if (dd < bd) { bd = dd; best = t; }
+      }
+      const px = (best % W) + 0.5, py = ((best / W) | 0) + 0.5;
+      const dl = Math.hypot(dx, dy) || 1;
+      const nx = dx / dl, ny = dy / dl;
+      let gx = f.offensive ? px + nx * 14 : px - nx * 2.5;
+      let gy = f.offensive ? py + ny * 14 : py - ny * 2.5;
+      if (!this.nav.passable(gx, gy)) { gx = px; gy = py; }
+      f.points.push([px, py]);
+      this.setGoal(d, gx, gy);
+    });
+  }
+
+  // ───────────────────────── AI ─────────────────────────
+  private thinkAI() {
+    const think = DIFFICULTY[this.difficulty].aiThink;
+    for (const n of this.nations) {
+      if (!n.alive || n.isPlayer || this.time < n.aiNext) continue;
+      n.aiNext = this.time + think * this.rng.range(0.8, 1.2);
+      this.aiTurn(n);
+    }
+  }
+
+  private aiTurn(n: Nation) {
+    const neighbors = this.nations.filter((o) => o.alive && o.id !== n.id && this.borderLen[n.id][o.id] > 4);
+    const myDivs = this.divisions.filter((d) => d.nation === n.id);
+
+    // ── 생산 ──
+    const primary = this.aiPrimaryTarget(n, neighbors);
+    while (n.queue.length < 1 + this.productionLines(n)) {
+      let type: UnitType = UnitType.Infantry;
+      const r = this.rng.next();
+      if (primary) {
+        const tc = primary.typeCounts;
+        const dom = tc[1] >= tc[0] * 0.6 && tc[1] >= tc[2] ? UnitType.Armor : tc[2] > tc[0] * 0.6 ? UnitType.Artillery : UnitType.Infantry;
+        const counter = [UnitType.Armor, UnitType.Artillery, UnitType.Infantry][dom];
+        type = r < 0.45 ? counter : r < 0.8 ? UnitType.Infantry : this.rng.pick([UnitType.Armor, UnitType.Artillery]);
+      }
+      if (!this.enqueue(n.id, type)) break;
+    }
+    if (!neighbors.length) return;
+
+    // ── 전선 배분 ──
+    const weights = neighbors.map((o) => Math.pow(this.borderLen[n.id][o.id], 0.6) * (o === primary ? 2.2 : 1) * (1 + o.strength / (n.strength + 1) * 0.3));
+    const wsum = weights.reduce((a, b) => a + b, 0);
+    const desired = new Map<number, number>();
+    neighbors.forEach((o, i) => desired.set(o.id, Math.max(1, Math.round((myDivs.length * weights[i]) / wsum))));
+    const current = new Map<number, Division[]>();
+    for (const d of myDivs) {
+      const e = d.front?.enemy ?? -1;
+      if (!current.has(e)) current.set(e, []);
+      current.get(e)!.push(d);
+    }
+    // 남는 부대를 풀에 모은다
+    const pool: Division[] = [...(current.get(-1) ?? [])];
+    for (const [e, divs] of current) {
+      if (e < 0) continue;
+      const want = desired.get(e) ?? 0;
+      if (divs.length > want + 1) pool.push(...divs.slice(want));
+    }
+    for (const o of neighbors) {
+      const have = (current.get(o.id) ?? []).filter((d) => !pool.includes(d)).length;
+      let need = (desired.get(o.id) ?? 0) - have;
+      const give: Division[] = [];
+      while (need-- > 0 && pool.length) {
+        // 가장 가까운 부대 우선
+        pool.sort((a, b) => Math.hypot(a.x - o.cx, a.y - o.cy) - Math.hypot(b.x - o.cx, b.y - o.cy));
+        give.push(pool.shift()!);
+      }
+      if (give.length) this.assignFront(give, o.id);
+    }
+    if (pool.length && primary) this.assignFront(pool, primary.id);
+
+    // ── 공세 판단 ──
+    for (const f of this.fronts) {
+      if (f.nation !== n.id) continue;
+      const enemy = this.nations[f.enemy];
+      let mine = 0;
+      for (const d of f.divisions) for (const s of d.soldiers) mine += [1, 2.4, 1.6][s.type] * s.hp / STATS[s.type].hp;
+      const enemyTotalBorder = this.borderLen[enemy.id].reduce((a, b) => a + b, 0) || 1;
+      const theirs = enemy.strength * (this.borderLen[enemy.id][n.id] / enemyTotalBorder);
+      const ratio = mine / (theirs + 1);
+      const grace = this.time < DIFFICULTY[this.difficulty].aiGrace;
+      const want = !grace && (enemy === primary ? ratio > 1.1 : ratio > 1.7);
+      if (f.offensive !== want && (want || ratio < 0.9)) this.setOffensive(f, want);
+    }
+  }
+
+  private aiPrimaryTarget(n: Nation, neighbors: Nation[]): Nation | null {
+    let best: Nation | null = null, bestScore = -Infinity;
+    for (const o of neighbors) {
+      const score = (n.strength + 5) / (o.strength + 5) + this.rng.next() * 0.15;
+      if (score > bestScore) { bestScore = score; best = o; }
+    }
+    return best;
+  }
+
+  // ───────────────────────── 종료 ─────────────────────────
+  private checkEnd() {
+    const alive = this.nations.filter((n) => n.alive);
+    if (!this.player.alive || alive.length <= 1 || this.time >= GAME_LENGTH) {
+      this.over = true;
+      this.winner = this.ranking()[0].id;
+    }
+  }
+}

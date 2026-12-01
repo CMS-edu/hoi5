@@ -1,0 +1,578 @@
+// 한반도 전선 — 게임 진입점: 시작 화면, 입력, HUD, 결과 화면.
+import './frontline.css';
+import type { GameContext, GameModule } from '../../shared/games';
+import { TEACHERS } from '../../data/teachers';
+import { DIFFICULTY, GAME_LENGTH, STATS, TICK, UNIT_TYPES, UnitType, type Difficulty } from './sim/constants';
+import { World, type Division } from './sim/world';
+import { Renderer, type DrawState } from './render/renderer';
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const UNIT_ICON = ['●', '■', '▲'];
+
+const HTML = `
+<div class="fl">
+  <canvas class="fl-canvas"></canvas>
+
+  <div class="fl-top hidden">
+    <div class="fl-nation"><span class="sw"></span><b class="nm"></b></div>
+    <div class="fl-stat" title="돈 (초당 수입)">💰 <b data-k="money"></b> <small data-k="moneyRate"></small></div>
+    <div class="fl-stat" title="인력 (초당)">👥 <b data-k="mp"></b> <small data-k="mpRate"></small></div>
+    <div class="fl-stat" title="영토 비율">🗺️ <b data-k="land"></b></div>
+    <div class="fl-stat" title="도시 수 (도시 3개마다 생산 속도 증가)">🏙️ <b data-k="cities"></b></div>
+    <div class="fl-stat fl-timer" title="남은 시간">⏱ <b data-k="time"></b></div>
+    <div class="fl-speed">
+      <button data-speed="0" title="일시정지 (Space)">⏸</button>
+      <button data-speed="1">1×</button>
+      <button data-speed="2">2×</button>
+      <button data-speed="3">3×</button>
+    </div>
+    <button class="fl-help-btn" title="조작법">?</button>
+  </div>
+
+  <aside class="fl-side hidden">
+    <h4>세력 순위</h4>
+    <ol class="fl-rank"></ol>
+    <h4>내 전선</h4>
+    <div class="fl-fronts"></div>
+  </aside>
+
+  <div class="fl-log"></div>
+  <div class="fl-banner hidden"></div>
+  <div class="fl-toast hidden"></div>
+
+  <div class="fl-bottom hidden">
+    <div class="fl-prod">
+      ${UNIT_TYPES.map((t) => `
+        <button class="fl-unit" data-unit="${t}">
+          <span class="ic">${UNIT_ICON[t]}</span>
+          <span class="nm">${STATS[t].name} <kbd>${t + 1}</kbd></span>
+          <span class="cost">💰${STATS[t].cost} · 👥${STATS[t].manpower} · ${STATS[t].buildTime}초</span>
+        </button>`).join('')}
+      <div class="fl-queue"></div>
+    </div>
+    <div class="fl-sel">
+      <div class="fl-sel-info">부대를 선택하세요 (클릭 / 드래그)</div>
+      <div class="fl-cmds">
+        <button data-cmd="front" title="선택한 부대를 적 세력과의 국경에 배치">🛡️ 전선 배치 <kbd>F</kbd></button>
+        <button data-cmd="offense" title="선택한 부대의 전선을 공세/방어로 전환">⚔️ 공세 전환 <kbd>G</kbd></button>
+        <button data-cmd="hold" title="제자리 정지 (5초 후 참호 +15%)">✋ 정지 <kbd>H</kbd></button>
+        <button data-cmd="all" title="모든 부대 선택">전체 선택 <kbd>Q</kbd></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="fl-overlay fl-start">
+    <div class="fl-panel">
+      <div class="fl-kicker">실시간 국가 운영 전략</div>
+      <h1>🗺️ 한반도 전선</h1>
+      <p class="fl-desc">8개 세력 중 하나를 골라 10분 안에 한반도를 차지하세요. 다른 세력은 모두 <b>선생님</b>들이 이끕니다.</p>
+      <h3>시작 지역</h3>
+      <div class="fl-slots"></div>
+      <h3>난이도</h3>
+      <div class="fl-diff">
+        ${(Object.keys(DIFFICULTY) as Difficulty[]).map((d) => `<button data-diff="${d}">${DIFFICULTY[d].label}</button>`).join('')}
+      </div>
+      <div class="fl-rps">
+        <b>상성</b> <span>■ 기갑</span> → <span>● 보병</span> → <span>▲ 포병</span> → <span>■ 기갑</span>
+        <small>화살표 방향이 유리 (피해 1.75~2배)</small>
+      </div>
+      <button class="primary fl-go">⚔️ 전쟁 시작</button>
+      <button class="ghost fl-reroll">🎲 선생님 다시 뽑기</button>
+    </div>
+  </div>
+
+  <div class="fl-overlay fl-result hidden"><div class="fl-panel"></div></div>
+
+  <div class="fl-overlay fl-help hidden"><div class="fl-panel">
+    <h2>조작법</h2>
+    <table>
+      <tr><td>좌클릭 / 드래그</td><td>부대 선택 (Shift: 추가 선택)</td></tr>
+      <tr><td>우클릭</td><td>선택한 부대 이동 (가는 길에 적을 만나면 교전)</td></tr>
+      <tr><td>F → 적 영토 클릭</td><td>그 세력과의 국경에 선택 부대를 <b>전선</b>으로 고르게 배치</td></tr>
+      <tr><td>G</td><td>전선 공세 ↔ 방어 전환 (공세: 국경 너머로 진격)</td></tr>
+      <tr><td>H</td><td>정지 · 참호 (5초 뒤 방어 +15%)</td></tr>
+      <tr><td>Q</td><td>모든 부대 선택</td></tr>
+      <tr><td>1 · 2 · 3</td><td>보병 · 기갑 · 포병 생산</td></tr>
+      <tr><td>휠 / WASD · 방향키 / 가운데 버튼 드래그</td><td>확대·축소 / 화면 이동</td></tr>
+      <tr><td>Space</td><td>일시정지</td></tr>
+    </table>
+    <h3>규칙</h3>
+    <ul>
+      <li>병사가 있는 곳 주변의 적 땅이 조금씩 내 땅이 됩니다. 적 병사가 버티고 있으면 잘 밀리지 않아요.</li>
+      <li>도시는 <b>포위</b>해야 점령됩니다: 아군 수비 병력 없이 적만 주변에 있으면 수비대 게이지가 줄고, 0이 되면 함락. 도시는 주변 적에게 방어 사격을 합니다.</li>
+      <li><b>수도를 함락하면 그 세력은 멸망</b>하고 영토를 흡수합니다.</li>
+      <li>도시와 연결이 끊긴 땅(포위)의 부대는 공격력 −30%, 보충 불가.</li>
+      <li>산지: 이동 느림, 방어 +30% · 강: 이동 느림, 강 위에서 공격 −25%.</li>
+      <li>10분이 지나면 점수(영토 + 도시) 1위가 승리합니다.</li>
+    </ul>
+    <button class="primary fl-help-close">닫기</button>
+  </div></div>
+</div>`;
+
+class Game {
+  private el: HTMLElement;
+  private world!: World;
+  private renderer!: Renderer;
+  private leaders = [...TEACHERS];
+  private slot = 1; // 기본: 대전 (우리 학교!)
+  private diff: Difficulty = 'normal';
+  private started = false;
+  private speed = 1;
+  private acc = 0;
+  private last = 0;
+  private raf = 0;
+  private hudT = 0;
+  private eventsSeen = 0;
+  private submitted = false;
+  private draw: DrawState = { selected: new Set(), box: null, frontMode: false, hoverNation: -1, moveMarker: null };
+  private keys = new Set<string>();
+  private drag: { x: number; y: number; mode: 'box' | 'pan'; cx: number; cy: number } | null = null;
+  private cleanups: Array<() => void> = [];
+
+  constructor(private ctx: GameContext) {
+    ctx.root.innerHTML = HTML;
+    this.el = ctx.root.querySelector('.fl')!;
+    this.shuffleLeaders();
+    this.newWorld();
+    this.renderer = new Renderer(this.world, this.$('.fl-canvas'));
+    this.renderer.resize();
+    this.renderer.fit();
+    this.bindUI();
+    this.bindInput();
+    this.renderStart();
+    this.last = performance.now();
+    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  private $<T extends HTMLElement>(sel: string) { return this.el.querySelector(sel) as T; }
+
+  private shuffleLeaders() {
+    const a = this.leaders;
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  }
+
+  private newWorld() {
+    this.world = new World({
+      seed: (Math.random() * 2 ** 31) | 0,
+      playerSlot: this.slot,
+      playerName: this.ctx.user.nickname,
+      difficulty: this.diff,
+      leaders: this.leaders,
+    });
+    this.renderer?.setWorld(this.world);
+    this.eventsSeen = 0;
+    this.draw.selected.clear();
+  }
+
+  // ───────────── 시작 화면 ─────────────
+  private renderStart() {
+    const w = this.world;
+    this.$('.fl-slots').innerHTML = w.nations.map((n) => `
+      <button class="fl-slot ${n.id === this.slot ? 'on' : ''}" data-slot="${n.id}">
+        <span class="sw" style="background:${n.css}"></span>
+        <span class="cap">${esc(w.cities[n.capital].name)}</span>
+        <span class="who">${n.isPlayer ? '👉 나' : `${esc(n.name)}`}</span>
+        <span class="size">${((n.tiles / w.map.landCount) * 100).toFixed(0)}%</span>
+      </button>`).join('');
+    this.el.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((b) => b.classList.toggle('on', b.dataset.diff === this.diff));
+  }
+
+  private chooseSlot(slot: number) {
+    if (this.started || slot === this.slot) return;
+    this.slot = slot;
+    this.newWorld();
+    this.renderStart();
+  }
+
+  private startGame() {
+    this.started = true;
+    this.$('.fl-start').classList.add('hidden');
+    for (const s of ['.fl-top', '.fl-side', '.fl-bottom']) this.$(s).classList.remove('hidden');
+    const cap = this.world.cities[this.world.player.capital];
+    this.renderer.focus(cap.x, cap.y, Math.max(this.renderer.cam.zoom * 2.2, 2.4));
+    this.world.pushEvent(`🎺 전쟁 시작! ${this.world.player.name}의 수도는 ${cap.name}입니다.`, 'player');
+    this.setSpeed(1);
+  }
+
+  // ───────────── UI 바인딩 ─────────────
+  private bindUI() {
+    this.el.addEventListener('click', (e) => {
+      const t = (e.target as HTMLElement).closest<HTMLElement>('button');
+      if (!t) return;
+      if (t.dataset.slot) this.chooseSlot(Number(t.dataset.slot));
+      else if (t.dataset.diff) { this.diff = t.dataset.diff as Difficulty; this.newWorld(); this.renderStart(); }
+      else if (t.classList.contains('fl-go')) this.startGame();
+      else if (t.classList.contains('fl-reroll')) { this.shuffleLeaders(); this.newWorld(); this.renderStart(); }
+      else if (t.dataset.speed) this.setSpeed(Number(t.dataset.speed));
+      else if (t.dataset.unit) this.produce(Number(t.dataset.unit) as UnitType);
+      else if (t.dataset.cmd) this.command(t.dataset.cmd);
+      else if (t.dataset.frontToggle) this.toggleFrontById(Number(t.dataset.frontToggle));
+      else if (t.dataset.frontSelect) this.selectFront(Number(t.dataset.frontSelect));
+      else if (t.classList.contains('fl-help-btn')) this.$('.fl-help').classList.remove('hidden');
+      else if (t.classList.contains('fl-help-close')) this.$('.fl-help').classList.add('hidden');
+      else if (t.dataset.result === 'again') this.restart();
+      else if (t.dataset.result === 'hub') this.ctx.exit();
+    });
+  }
+
+  private setSpeed(s: number) {
+    this.speed = s;
+    this.el.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((b) => b.classList.toggle('on', Number(b.dataset.speed) === s));
+  }
+
+  private produce(t: UnitType) {
+    if (!this.started || this.world.over) return;
+    if (!this.world.enqueue(this.world.playerId, t)) {
+      const n = this.world.player;
+      const st = STATS[t];
+      this.flashBanner(n.queue.length >= 5 ? '생산 대기열이 가득 찼어요 (최대 5)' : `자원이 부족해요 (💰${st.cost} · 👥${st.manpower} 필요)`);
+    }
+  }
+
+  private selectedList() { return [...this.draw.selected].filter((d) => d.alive); }
+
+  private command(cmd: string) {
+    if (!this.started || this.world.over) return;
+    const sel = this.selectedList();
+    if (cmd === 'all') {
+      this.draw.selected = new Set(this.world.divisionsOf(this.world.playerId));
+    } else if (cmd === 'front') {
+      if (!sel.length) return this.flashBanner('먼저 부대를 선택하세요');
+      this.draw.frontMode = true;
+    } else if (cmd === 'hold') {
+      this.world.orderHold(sel);
+    } else if (cmd === 'offense') {
+      const fronts = new Set(sel.map((d) => d.front).filter((f) => f));
+      if (!fronts.size) return this.flashBanner('선택한 부대 중 전선에 배치된 부대가 없어요 (F로 전선 배치)');
+      const on = ![...fronts].every((f) => f!.offensive);
+      for (const f of fronts) this.world.setOffensive(f!, on);
+      this.flashBanner(on ? '⚔️ 공세 개시!' : '🛡️ 방어 태세');
+    }
+  }
+
+  private toggleFrontById(id: number) {
+    const f = this.world.fronts.find((x) => x.id === id);
+    if (f) this.world.setOffensive(f, !f.offensive);
+  }
+
+  private selectFront(id: number) {
+    const f = this.world.fronts.find((x) => x.id === id);
+    if (f) this.draw.selected = new Set(f.divisions);
+  }
+
+  private flashBanner(text: string, ms = 1800) {
+    const b = this.$('.fl-banner');
+    b.textContent = text;
+    b.classList.remove('hidden');
+    clearTimeout((b as unknown as { _t: number })._t);
+    (b as unknown as { _t: number })._t = window.setTimeout(() => b.classList.add('hidden'), ms);
+  }
+
+  // ───────────── 입력 ─────────────
+  private on<K extends keyof WindowEventMap>(target: Window | HTMLElement, type: K, fn: (e: WindowEventMap[K]) => void, opts?: AddEventListenerOptions) {
+    target.addEventListener(type, fn as EventListener, opts);
+    this.cleanups.push(() => target.removeEventListener(type, fn as EventListener, opts));
+  }
+
+  private bindInput() {
+    const canvas = this.renderer.canvas;
+    const pos = (e: MouseEvent): [number, number] => {
+      const r = canvas.getBoundingClientRect();
+      return [e.clientX - r.left, e.clientY - r.top];
+    };
+    this.on(window, 'resize', () => this.renderer.resize());
+    this.on(canvas, 'contextmenu', (e) => e.preventDefault());
+    this.on(canvas, 'wheel', (e) => {
+      e.preventDefault();
+      const [x, y] = pos(e);
+      this.renderer.zoomAt(x, y, Math.exp(-e.deltaY * 0.0015));
+    }, { passive: false });
+
+    this.on(canvas, 'mousedown', (e) => {
+      const [x, y] = pos(e);
+      if (e.button === 1 || (e.button === 0 && !this.started)) {
+        this.drag = { x, y, mode: 'pan', cx: this.renderer.cam.x, cy: this.renderer.cam.y };
+        e.preventDefault();
+      } else if (e.button === 0) {
+        this.drag = { x, y, mode: 'box', cx: 0, cy: 0 };
+      } else if (e.button === 2 && this.started && !this.world.over) {
+        this.draw.frontMode = false;
+        const sel = this.selectedList();
+        if (!sel.length) return;
+        const [wx, wy] = this.renderer.toWorld(x, y);
+        this.world.orderMove(sel, wx, wy);
+        this.draw.moveMarker = { x: wx, y: wy, t: this.world.time };
+      }
+    });
+    this.on(window, 'mousemove', (e) => {
+      if (!this.drag) return;
+      const [x, y] = pos(e);
+      if (this.drag.mode === 'pan') {
+        const z = this.renderer.cam.zoom;
+        this.renderer.cam.x = this.drag.cx - (x - this.drag.x) / z;
+        this.renderer.cam.y = this.drag.cy - (y - this.drag.y) / z;
+      } else if (Math.hypot(x - this.drag.x, y - this.drag.y) > 5) {
+        this.draw.box = { x0: this.drag.x, y0: this.drag.y, x1: x, y1: y };
+      }
+    });
+    this.on(window, 'mouseup', (e) => {
+      const drag = this.drag;
+      this.drag = null;
+      if (!drag) return;
+      const [x, y] = pos(e);
+      if (drag.mode === 'pan') {
+        // 시작 화면: 짧게 클릭하면 그 지역 선택
+        if (!this.started && Math.hypot(x - drag.x, y - drag.y) < 5) {
+          const [wx, wy] = this.renderer.toWorld(x, y);
+          const o = this.ownerAt(wx, wy);
+          if (o >= 0) this.chooseSlot(o);
+        }
+        return;
+      }
+      const box = this.draw.box;
+      this.draw.box = null;
+      if (!this.started || this.world.over) return;
+      if (this.draw.frontMode && !box) {
+        this.draw.frontMode = false;
+        const [wx, wy] = this.renderer.toWorld(x, y);
+        const enemy = this.ownerAt(wx, wy);
+        const me = this.world.playerId;
+        if (enemy < 0 || enemy === me) return this.flashBanner('적 세력의 영토를 클릭해야 해요');
+        if (this.world.borderLen[me][enemy] === 0) return this.flashBanner('그 세력과는 국경이 맞닿아 있지 않아요');
+        const f = this.world.assignFront(this.selectedList(), enemy);
+        if (f) this.flashBanner(`🛡️ ${this.world.nations[enemy].name} 방면 전선에 ${f.divisions.length}개 부대 배치 · G: 공세`);
+        return;
+      }
+      this.select(e.shiftKey, box, x, y);
+    });
+
+    this.on(window, 'keydown', (e) => {
+      if ((e.target as HTMLElement).tagName === 'INPUT') return;
+      const k = e.key.toLowerCase();
+      this.keys.add(k);
+      if (!this.started) return;
+      if (k === ' ') { e.preventDefault(); this.setSpeed(this.speed === 0 ? 1 : 0); }
+      else if (k === '1' || k === '2' || k === '3') this.produce((Number(k) - 1) as UnitType);
+      else if (k === 'f') this.command('front');
+      else if (k === 'g') this.command('offense');
+      else if (k === 'h') this.command('hold');
+      else if (k === 'q') this.command('all');
+      else if (k === 'escape') { this.draw.frontMode = false; this.draw.selected.clear(); this.$('.fl-help').classList.add('hidden'); }
+      else if (k === '+' || k === '=') this.setSpeed(Math.min(3, this.speed + 1));
+      else if (k === '-') this.setSpeed(Math.max(0, this.speed - 1));
+      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) e.preventDefault();
+    });
+    this.on(window, 'keyup', (e) => this.keys.delete(e.key.toLowerCase()));
+    this.on(window, 'blur', () => this.keys.clear());
+  }
+
+  private ownerAt(wx: number, wy: number) {
+    const x = wx | 0, y = wy | 0;
+    if (x < 0 || y < 0 || x >= this.world.W || y >= this.world.H) return -1;
+    return this.world.owner[y * this.world.W + x];
+  }
+
+  private select(add: boolean, box: DrawState['box'], sx: number, sy: number) {
+    const me = this.world.playerId;
+    const next = add ? new Set(this.draw.selected) : new Set<Division>();
+    if (box) {
+      const [ax, ay] = this.renderer.toWorld(Math.min(box.x0, box.x1), Math.min(box.y0, box.y1));
+      const [bx, by] = this.renderer.toWorld(Math.max(box.x0, box.x1), Math.max(box.y0, box.y1));
+      for (const d of this.world.divisions) {
+        if (d.nation !== me) continue;
+        if (d.soldiers.some((s) => s.x >= ax && s.x <= bx && s.y >= ay && s.y <= by)) next.add(d);
+      }
+    } else {
+      const [wx, wy] = this.renderer.toWorld(sx, sy);
+      const r = Math.max(2.5, 12 / this.renderer.cam.zoom);
+      let best: Division | null = null, bd = r;
+      for (const s of this.world.soldiers) {
+        if (s.nation !== me) continue;
+        const d = Math.hypot(s.x - wx, s.y - wy);
+        if (d < bd) { bd = d; best = s.div; }
+      }
+      // 배지 클릭
+      if (!best && this.renderer.cam.zoom >= 2.2) {
+        for (const d of this.world.divisions) {
+          if (d.nation !== me) continue;
+          const [bx, by] = this.renderer.toScreen(d.cx, d.cy);
+          const byy = by - Math.max(14, this.renderer.cam.zoom * 5);
+          if (Math.abs(sx - bx) < 18 && Math.abs(sy - byy) < 9) { best = d; break; }
+        }
+      }
+      if (best) { if (add && next.has(best)) next.delete(best); else next.add(best); }
+    }
+    this.draw.selected = next;
+  }
+
+  // ───────────── 루프 ─────────────
+  private frame = (now: number) => {
+    const real = Math.min(0.1, (now - this.last) / 1000);
+    this.last = now;
+
+    // 키보드 이동
+    const pan = (600 / this.renderer.cam.zoom) * real;
+    const k = this.keys;
+    if (k.has('w') || k.has('arrowup')) this.renderer.cam.y -= pan;
+    if (k.has('s') || k.has('arrowdown')) this.renderer.cam.y += pan;
+    if (k.has('a') || k.has('arrowleft')) this.renderer.cam.x -= pan;
+    if (k.has('d') || k.has('arrowright')) this.renderer.cam.x += pan;
+
+    if (this.started && !this.world.over) {
+      this.acc += real * this.speed;
+      let steps = 0;
+      while (this.acc >= TICK && steps < 8) { this.world.step(); this.acc -= TICK; steps++; }
+      if (steps === 8) this.acc = 0;
+      for (const d of this.draw.selected) if (!d.alive) this.draw.selected.delete(d);
+    }
+    this.renderer.draw(this.draw);
+
+    this.hudT -= real;
+    if (this.started && this.hudT <= 0) { this.hudT = 0.2; this.updateHud(); }
+    if (this.started && this.world.over && !this.submitted) this.showResult();
+    this.raf = requestAnimationFrame(this.frame);
+  };
+
+  private updateHud() {
+    const w = this.world, p = w.player;
+    const set = (k: string, v: string) => { this.$(`[data-k="${k}"]`).textContent = v; };
+    (this.$('.fl-nation .sw') as HTMLElement).style.background = p.css;
+    this.$('.fl-nation .nm').textContent = p.name;
+    set('money', Math.floor(p.money).toLocaleString());
+    set('moneyRate', `+${p.moneyRate.toFixed(1)}/s`);
+    set('mp', Math.floor(p.manpower).toLocaleString());
+    set('mpRate', `+${p.manpowerRate.toFixed(1)}/s`);
+    set('land', `${((p.tiles / w.map.landCount) * 100).toFixed(1)}%`);
+    set('cities', `${p.cities} (생산 ×${w.productionLines(p)})`);
+    set('time', fmtTime(Math.max(0, GAME_LENGTH - w.time)));
+    this.$('.fl-timer').classList.toggle('urgent', GAME_LENGTH - w.time < 60);
+
+    // 순위
+    this.$('.fl-rank').innerHTML = w.ranking().map((n) => `
+      <li class="${n.alive ? '' : 'dead'} ${n.isPlayer ? 'me' : ''}">
+        <span class="sw" style="background:${n.css}"></span>
+        <span class="nm">${esc(n.name)}${n.leader ? `<small>${esc(n.leader.subject)}</small>` : ''}</span>
+        <span class="pct">${n.alive ? ((n.tiles / w.map.landCount) * 100).toFixed(1) + '%' : '멸망'}</span>
+      </li>`).join('');
+
+    // 전선
+    const fronts = w.fronts.filter((f) => f.nation === w.playerId);
+    this.$('.fl-fronts').innerHTML = fronts.length
+      ? fronts.map((f) => `
+        <div class="fl-front ${f.offensive ? 'off' : ''}">
+          <span class="sw" style="background:${w.nations[f.enemy].css}"></span>
+          <button class="link" data-front-select="${f.id}">vs ${esc(w.nations[f.enemy].name)} · ${f.divisions.length}개</button>
+          <button class="tog" data-front-toggle="${f.id}">${f.offensive ? '⚔️ 공세' : '🛡️ 방어'}</button>
+        </div>`).join('')
+      : '<p class="fl-empty">부대를 선택하고 F → 적 영토 클릭</p>';
+
+    // 생산
+    this.el.querySelectorAll<HTMLButtonElement>('.fl-unit').forEach((b) => {
+      b.classList.toggle('poor', !w.canAfford(p, Number(b.dataset.unit) as UnitType));
+    });
+    const q = p.queue;
+    this.$('.fl-queue').innerHTML = q.length
+      ? q.map((t, i) => {
+          const pct = i === 0 ? Math.min(100, (p.buildProgress / STATS[t].buildTime) * 100) : 0;
+          return `<span class="qi"><span class="bar" style="width:${pct}%"></span>${UNIT_ICON[t]}</span>`;
+        }).join('')
+      : '<span class="fl-empty">생산 대기 없음</span>';
+
+    // 선택 정보
+    const sel = this.selectedList();
+    const info = this.$('.fl-sel-info');
+    if (!sel.length) info.innerHTML = this.draw.frontMode ? '' : '부대를 선택하세요 (클릭 / 드래그 · Q 전체)';
+    else {
+      const counts = [0, 0, 0];
+      let men = 0;
+      for (const d of sel) { counts[d.type]++; men += d.soldiers.length; }
+      info.innerHTML = `<b>선택 ${sel.length}개 부대</b> · 병력 ${men} · ` +
+        counts.map((c, t) => (c ? `${UNIT_ICON[t]} ${STATS[t as UnitType].short} ${c}` : '')).filter(Boolean).join(' · ');
+    }
+    const banner = this.$('.fl-banner');
+    if (this.draw.frontMode) { banner.textContent = '🛡️ 전선을 만들 적 세력의 영토를 클릭하세요 (Esc 취소)'; banner.classList.remove('hidden'); }
+
+    // 이벤트 로그
+    while (this.eventsSeen < w.events.length) {
+      const ev = w.events[this.eventsSeen++];
+      const row = document.createElement('div');
+      row.className = `fl-ev ${ev.kind}`;
+      row.innerHTML = `<span class="t">${fmtTime(ev.t)}</span> ${esc(ev.text)}${ev.quote ? `<div class="q">${esc(ev.quote)}</div>` : ''}`;
+      const log = this.$('.fl-log');
+      log.prepend(row);
+      while (log.children.length > 7) log.lastElementChild!.remove();
+      if (ev.kind === 'capital') this.toast(ev.text, ev.quote);
+    }
+  }
+
+  private toast(text: string, quote?: string) {
+    const t = this.$('.fl-toast');
+    t.innerHTML = `<div>${esc(text)}</div>${quote ? `<div class="q">${esc(quote)}</div>` : ''}`;
+    t.classList.remove('hidden');
+    clearTimeout((t as unknown as { _t: number })._t);
+    (t as unknown as { _t: number })._t = window.setTimeout(() => t.classList.add('hidden'), 3500);
+  }
+
+  private showResult() {
+    this.submitted = true;
+    this.updateHud();
+    const w = this.world, p = w.player;
+    const score = w.score(p);
+    this.ctx.submitScore(score);
+    const rank = w.ranking();
+    const myRank = rank.indexOf(p) + 1;
+    const win = w.winner === p.id;
+    const title = win ? '🏆 한반도 통일!' : !p.alive ? '💀 멸망했습니다' : `${myRank}위로 종전`;
+    const sub = win
+      ? (w.nations.filter((n) => n.alive).length === 1 ? '모든 세력을 무너뜨렸어요!' : '10분 동안 가장 강한 세력이 되었어요!')
+      : !p.alive ? '다음엔 전선을 더 단단히 지켜봐요.' : `1위는 ${rank[0].name}`;
+    this.$('.fl-result .fl-panel').innerHTML = `
+      <h1>${title}</h1>
+      <p class="fl-desc">${esc(sub)} · 내 점수 <b>${score.toLocaleString()}</b></p>
+      <table class="fl-table">
+        <thead><tr><th>#</th><th>세력</th><th>점수</th><th>영토</th><th>도시</th><th>격파</th></tr></thead>
+        <tbody>${rank.map((n, i) => `
+          <tr class="${n.isPlayer ? 'me' : ''} ${n.alive ? '' : 'dead'}">
+            <td>${i + 1}</td>
+            <td><span class="sw" style="background:${n.css}"></span>${esc(n.name)}</td>
+            <td>${w.score(n)}</td>
+            <td>${n.alive ? ((n.tiles / w.map.landCount) * 100).toFixed(1) + '%' : '멸망'}</td>
+            <td>${n.cities}</td>
+            <td>${n.kills}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+      <div class="fl-actions">
+        <button class="primary" data-result="again">🔁 다시 하기</button>
+        <button class="ghost" data-result="hub">허브로</button>
+      </div>`;
+    this.$('.fl-result').classList.remove('hidden');
+  }
+
+  private restart() {
+    this.$('.fl-result').classList.add('hidden');
+    for (const s of ['.fl-top', '.fl-side', '.fl-bottom']) this.$(s).classList.add('hidden');
+    this.$('.fl-log').innerHTML = '';
+    this.started = false;
+    this.submitted = false;
+    this.newWorld();
+    this.renderer.fit();
+    this.renderStart();
+    this.$('.fl-start').classList.remove('hidden');
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.raf);
+    for (const c of this.cleanups) c();
+  }
+}
+
+const mod: GameModule = {
+  start(ctx) {
+    document.body.classList.add('fl-fullscreen');
+    const g = new Game(ctx);
+    return () => g.destroy();
+  },
+};
+export default mod;
