@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>CMSTAR's Gaming Hub</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⭐</text></svg>" />
+</head>
+<body class="play">
+  <header class="topbar">
+    <a class="logo" href="./"><span class="star">★</span> <span id="game-title">CMSTAR's Gaming Hub</span></a>
+    <div style="display:flex; gap:8px; align-items:center">
+      <span id="player" class="user-chip"></span>
+      <a href="./"><button class="ghost">← 허브로</button></a>
+    </div>
+  </header>
+  <main id="game-root" class="game-root"></main>
+  <script type="module" src="/src/play/main.ts"></script>
+</body>
+</html>

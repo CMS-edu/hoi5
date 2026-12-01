@@ -1,0 +1,116 @@
+.hub { max-width: 1180px; margin: 0 auto; padding: 0 24px 48px; }
+@media (max-width: 600px) { .hub { padding: 0 16px 40px; } }
+
+/* ── Hero ─────────────────────────────── */
+.hero { padding: 56px 0 28px; }
+.hero h1 { font-size: clamp(28px, 5vw, 48px); line-height: 1.15; margin: 0 0 12px; letter-spacing: -.03em; }
+.hero .hl {
+  background: linear-gradient(90deg, var(--accent), #ff7a59);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.hero p { color: var(--muted); font-size: 17px; margin: 0 0 22px; }
+.hero-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+
+.section-title { font-size: 22px; margin: 36px 0 16px; letter-spacing: -.02em; }
+.section-title small { color: var(--muted); font-size: 14px; font-weight: 600; }
+
+/* ── 게임 카드 ─────────────────────────── */
+.game-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+}
+.game-card {
+  position: relative;
+  display: flex; flex-direction: column;
+  border-radius: var(--radius);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
+  text-align: left;
+  padding: 0;
+  font-weight: 400;
+}
+.game-card:hover { transform: translateY(-4px); border-color: #4d5fa8; box-shadow: 0 14px 30px rgba(0,0,0,.35); filter: none; }
+.game-card.featured { grid-column: span 2; }
+@media (max-width: 620px) { .game-card.featured { grid-column: auto; } }
+
+.game-art {
+  height: 130px;
+  display: grid; place-items: center;
+  font-size: 64px;
+  position: relative;
+}
+.featured .game-art { height: 170px; font-size: 84px; }
+.game-art .badge {
+  position: absolute; top: 10px; right: 10px;
+  font-size: 12px; font-weight: 800;
+  padding: 4px 9px; border-radius: 999px;
+  background: rgba(0,0,0,.45); color: #fff;
+}
+.game-art .badge.ready { background: var(--ok); color: #04260f; }
+.game-art .platform {
+  position: absolute; bottom: 10px; left: 12px;
+  font-size: 12px; font-weight: 700; color: rgba(255,255,255,.85);
+}
+.game-body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.game-genre { font-size: 12px; color: var(--muted); font-weight: 700; }
+.game-title { font-size: 19px; font-weight: 900; letter-spacing: -.02em; }
+.game-tagline { color: #c9d1f5; font-size: 14px; }
+.game-record { margin-top: auto; padding-top: 10px; font-size: 13px; color: var(--accent); font-weight: 700; }
+.game-record.empty { color: var(--muted); font-weight: 600; }
+
+/* ── 출연진 ───────────────────────────── */
+.cast { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+.cast-group {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 12px 14px;
+}
+.cast-group h3 { margin: 0 0 4px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.cast-group h3 .dot { width: 10px; height: 10px; border-radius: 50%; }
+.cast-group .role { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+.cast-names { display: flex; flex-wrap: wrap; gap: 6px; }
+.cast-name {
+  font-size: 13px; font-weight: 700; padding: 4px 9px; border-radius: 999px;
+  background: var(--bg-2); border: 1px solid var(--line);
+}
+
+/* ── 다이얼로그 ───────────────────────── */
+.dialog {
+  width: min(420px, calc(100vw - 32px));
+  border: 1px solid var(--line); border-radius: 18px;
+  background: var(--panel); color: var(--text);
+  padding: 24px; position: relative;
+}
+.dialog::backdrop { background: rgba(3, 6, 18, .7); backdrop-filter: blur(3px); }
+.dialog-close { position: absolute; top: 10px; right: 10px; margin: 0; }
+.dialog-close button { background: transparent; padding: 6px 10px; color: var(--muted); }
+
+.tabs { display: flex; gap: 6px; margin-bottom: 18px; background: var(--bg-2); padding: 4px; border-radius: 12px; width: calc(100% - 36px); }
+.tab { flex: 1; background: transparent; color: var(--muted); padding: 8px; }
+.tab.active { background: var(--panel-2); color: var(--text); }
+
+.auth-reason { margin: -6px 0 14px; color: var(--accent); font-size: 14px; font-weight: 700; }
+.auth-form { display: flex; flex-direction: column; gap: 12px; }
+.auth-form label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-weight: 700; }
+.auth-form label small { color: var(--muted); font-weight: 500; }
+.form-error { color: var(--danger); font-size: 13px; min-height: 1em; margin: 0; }
+
+.divider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; margin: 16px 0; }
+.divider::before, .divider::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.wide { width: 100%; }
+.wide small { color: var(--muted); font-weight: 500; }
+.note { color: var(--muted); font-size: 12px; margin: 14px 0 0; text-align: center; }
+
+.profile-head { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.profile-head .avatar { width: 52px; height: 52px; font-size: 22px; }
+.profile-head h3 { margin: 0; font-size: 20px; }
+.profile-head p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+.record-table { width: 100%; border-collapse: collapse; font-size: 14px; margin-bottom: 18px; }
+.record-table th, .record-table td { padding: 8px 4px; border-bottom: 1px solid var(--line); text-align: left; }
+.record-table th { color: var(--muted); font-weight: 600; font-size: 12px; }
+.record-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+.footer { text-align: center; color: var(--muted); font-size: 12px; padding: 24px 16px 32px; border-top: 1px solid var(--line); }

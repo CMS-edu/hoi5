@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CMSTAR's Gaming Hub</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⭐</text></svg>" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="logo" href="./"><span class="star">★</span> CMSTAR's Gaming Hub <small>대전과학고 미니게임 모음</small></a>
+    <div id="auth-area"></div>
+  </header>
+
+  <main class="hub">
+    <section class="hero">
+      <h1>오늘은 <span class="hl">어떤 선생님</span>과 싸워볼까?</h1>
+      <p>선생님들이 직접(?) 출연하는 다섯 가지 게임. 로그인하면 내 기록이 저장돼요.</p>
+      <div id="hero-actions" class="hero-actions"></div>
+    </section>
+
+    <section>
+      <h2 class="section-title">게임 선택</h2>
+      <div id="game-grid" class="game-grid"></div>
+    </section>
+
+    <section>
+      <h2 class="section-title">출연진 <small id="cast-count"></small></h2>
+      <div id="cast" class="cast"></div>
+    </section>
+  </main>
+
+  <footer class="footer">CMSTAR's Gaming Hub · 대전과학고 · 모든 게임은 오리지널 팬메이드 게임입니다</footer>
+
+  <!-- 로그인 / 회원가입 -->
+  <dialog id="auth-dialog" class="dialog">
+    <form method="dialog" class="dialog-close"><button aria-label="닫기">✕</button></form>
+    <div class="tabs">
+      <button type="button" data-tab="login" class="tab active">로그인</button>
+      <button type="button" data-tab="signup" class="tab">회원가입</button>
+    </div>
+    <p id="auth-reason" class="auth-reason hidden"></p>
+
+    <form id="login-form" class="auth-form">
+      <label>아이디<input name="username" autocomplete="username" required /></label>
+      <label>비밀번호<input name="password" type="password" autocomplete="current-password" required /></label>
+      <p class="form-error"></p>
+      <button class="primary" type="submit">로그인</button>
+    </form>
+
+    <form id="signup-form" class="auth-form hidden">
+      <label>아이디 <small>영문/숫자 3~16자</small><input name="username" autocomplete="username" required /></label>
+      <label>닉네임 <small>게임에 표시될 이름</small><input name="nickname" required /></label>
+      <label>비밀번호 <small>6자 이상</small><input name="password" type="password" autocomplete="new-password" required /></label>
+      <label>비밀번호 확인<input name="password2" type="password" autocomplete="new-password" required /></label>
+      <p class="form-error"></p>
+      <button class="primary" type="submit">가입하고 시작하기</button>
+    </form>
+
+    <div class="divider"><span>또는</span></div>
+    <button id="guest-btn" class="ghost wide" type="button">게스트로 플레이 <small>(기록 저장 안 됨)</small></button>
+    <p class="note">현재 계정은 이 브라우저에만 저장돼요. 학교 전체 랭킹은 서버 연동 후 지원 예정!</p>
+  </dialog>
+
+  <!-- 프로필 -->
+  <dialog id="profile-dialog" class="dialog">
+    <form method="dialog" class="dialog-close"><button aria-label="닫기">✕</button></form>
+    <div id="profile-body"></div>
+  </dialog>
+
+  <script type="module" src="/src/hub/main.ts"></script>
+</body>
+</html>

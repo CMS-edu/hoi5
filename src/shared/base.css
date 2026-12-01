@@ -1,0 +1,95 @@
+:root {
+  --bg: #0b1020;
+  --bg-2: #121a33;
+  --panel: #161f3d;
+  --panel-2: #1d2850;
+  --line: #2a3768;
+  --text: #e8ecff;
+  --muted: #95a0c8;
+  --accent: #ffcc33;
+  --accent-2: #4f8cff;
+  --danger: #ff6b6b;
+  --ok: #3ddc97;
+  --radius: 14px;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body { margin: 0; height: 100%; }
+
+body {
+  background: radial-gradient(1200px 600px at 20% -10%, #24306a 0%, transparent 60%),
+              radial-gradient(900px 500px at 110% 10%, #3b1d5a 0%, transparent 55%),
+              var(--bg);
+  background-attachment: fixed;
+  color: var(--text);
+  font-family: 'Pretendard', 'Noto Sans KR', system-ui, -apple-system, 'Apple SD Gothic Neo', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+  border-radius: 10px;
+  padding: 10px 16px;
+  font-weight: 700;
+  color: var(--text);
+  background: var(--panel-2);
+  transition: transform .08s ease, filter .15s ease, background .15s ease;
+}
+button:hover { filter: brightness(1.15); }
+button:active { transform: translateY(1px); }
+button.primary { background: var(--accent); color: #1b1400; }
+button.ghost { background: transparent; border: 1px solid var(--line); }
+button:disabled { opacity: .5; cursor: default; }
+
+input {
+  font: inherit;
+  width: 100%;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--text);
+  outline: none;
+}
+input:focus { border-color: var(--accent-2); }
+
+a { color: inherit; }
+
+.hidden { display: none !important; }
+
+/* ── 상단 바 ─────────────────────────────── */
+.topbar {
+  position: sticky; top: 0; z-index: 10;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 24px;
+  background: rgba(11, 16, 32, .75);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line);
+}
+.logo {
+  display: flex; align-items: center; gap: 10px;
+  font-weight: 900; letter-spacing: -.02em; font-size: 20px; text-decoration: none;
+}
+.logo .star { color: var(--accent); font-size: 24px; }
+.logo small { color: var(--muted); font-weight: 600; font-size: 13px; }
+
+.user-chip {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 12px 6px 6px; border-radius: 999px;
+  background: var(--panel); border: 1px solid var(--line); font-weight: 700;
+}
+.avatar {
+  width: 30px; height: 30px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--accent-2), #a855f7);
+  font-size: 14px; font-weight: 900;
+}
+
+@media (max-width: 600px) {
+  .topbar { padding: 10px 16px; }
+  .logo small { display: none; }
+}
