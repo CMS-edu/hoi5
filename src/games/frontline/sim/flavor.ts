@@ -1,8 +1,7 @@
-// 재미 요소: 세력 이름 접미사, 선생님 교과별 대사.
+// 재미 요소: 선생님 교과별 대사 · 외교 대사.
 import type { Subject, Teacher } from '../../../data/teachers';
 import type { Rng } from './util';
 
-export const NATION_SUFFIXES = ['제국', '왕국', '공화국', '연방', '대공국', '합중국', '칸국', '공국'];
 
 const QUOTES: Partial<Record<Subject, string[]>> = {
   물리: ['F = ma. 힘으로 밀어붙인다!', '작용이 있으면 반작용도 있는 법.', '운동량 보존 법칙, 너희 군대는 보존 안 됐네.'],
@@ -24,3 +23,7 @@ export function quoteFor(t: Teacher, rng: Rng): string {
   const list = QUOTES[t.subject] ?? ['이겼다!'];
   return rng.pick(list);
 }
+
+export const ALLY_YES = ['좋아, 손잡자!', '공동의 적을 함께 무찌르자.', '이 동맹, 졸업할 때까지 간다.', '협력 학습 시작이다.'];
+export const ALLY_NO = ['지금은 때가 아니야.', '너희를 믿을 수 없어.', '혼자서도 충분해.', '다음 학기에 다시 얘기하자.'];
+export const BETRAY = ['미안, 이건 전략이야.', '동맹은 여기까지다.', '오늘부로 수업 끝!', '배신도 전략의 일부지.'];

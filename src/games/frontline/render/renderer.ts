@@ -313,10 +313,11 @@ export class Renderer {
       const [sx, sy] = this.toScreen(n.cx, n.cy);
       const size = Math.max(10, Math.min(34, Math.sqrt(n.tiles) * 0.075 * z));
       ctx.font = `900 ${size}px system-ui, sans-serif`;
-      this.label(n.name, sx, sy, n.isPlayer ? '#ffe16b' : '#fff', 0.92);
+      const ally = world.allied[world.playerId][n.id];
+      this.label(`${ally ? '🤝 ' : ''}${n.name}`, sx, sy, n.isPlayer ? '#ffe16b' : ally ? '#9effc4' : '#fff', 0.92);
       if (size > 11) {
         ctx.font = `700 ${Math.max(9, size * 0.5)}px system-ui, sans-serif`;
-        const sub = n.leader ? `${n.leader.name} 선생님 (${n.leader.subject})` : '👑 나';
+        const sub = n.isPlayer ? `👑 지휘관 ${n.commanderName} (나)` : `지휘관 ${n.commanderName}`;
         this.label(sub, sx, sy + size * 0.85, 'rgba(255,255,255,.85)', 0.85);
       }
     }

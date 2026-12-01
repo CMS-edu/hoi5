@@ -1,8 +1,10 @@
 import '../shared/base.css';
 import './hub.css';
+import '../play/play.css';
+import { submitRecord } from '../shared/records';
 import { auth, AuthError, validateSignUp, type User } from '../shared/auth';
 import { loadRecords } from '../shared/records';
-import { GAMES, type GameInfo } from '../shared/games';
+import { GAMES, findGame, type GameInfo } from '../shared/games';
 import { SUBJECT_COLORS, SUBJECT_ROLE, TEACHERS, teachersBySubject } from '../data/teachers';
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -20,8 +22,76 @@ function esc(s: string) {
 }
 
 function goPlay(gameId: string) {
-  location.href = `./play.html?game=${encodeURIComponent(gameId)}`;
+  // 해시 라우팅: #frontline → 게임 화면 (한 페이지로 어디서든 호스팅 가능)
+  if (location.hash === `#${gameId}`) route();
+  else location.hash = gameId;
 }
+
+// ── 게임 화면 ───────────────────────────────────
+let stopGame: (() => void) | null = null;
+
+function showHub() {
+  stopGame?.();
+  stopGame = null;
+  document.body.className = '';
+  $('#game-view').innerHTML = '';
+  $('#game-view').classList.add('hidden');
+  $('#hub-view').classList.remove('hidden');
+  $('#back-btn').classList.add('hidden');
+  $('#game-title').textContent = '';
+  document.title = "CMSTAR's Gaming Hub";
+  refresh();
+}
+
+function renderComingSoon(root: HTMLElement, g: GameInfo) {
+  root.innerHTML = `
+    <section class="coming-soon">
+      <div class="cs-art" style="background:linear-gradient(135deg, ${g.gradient[0]}, ${g.gradient[1]})">${g.emoji}</div>
+      <div class="cs-genre">${esc(g.genre)} · ${esc(g.platform)}</div>
+      <h1>${esc(g.title)}</h1>
+      <p>${esc(g.description)}</p>
+      <div class="cs-badge">🛠️ 개발 중이에요. 곧 플레이할 수 있어요!</div>
+      <button class="primary" data-go-hub>다른 게임 보러 가기</button>
+    </section>`;
+}
+
+async function enterGame(g: GameInfo, user: User) {
+  stopGame?.();
+  stopGame = null;
+  document.body.className = 'play';
+  $('#hub-view').classList.add('hidden');
+  const root = $('#game-view');
+  root.innerHTML = '';
+  root.classList.remove('hidden');
+  $('#back-btn').classList.remove('hidden');
+  $('#game-title').textContent = `· ${g.emoji} ${g.title}`;
+  document.title = `${g.title} · CMSTAR's Gaming Hub`;
+  if (!g.load) { renderComingSoon(root, g); return; }
+  const mod = await g.load();
+  if (location.hash !== `#${g.id}`) return; // 로딩 중에 나갔다
+  const stop = mod.start({
+    root,
+    user,
+    submitScore: (score) => submitRecord(user, g.id, score, g.higherIsBetter),
+    exit: () => { location.hash = ''; },
+  });
+  stopGame = typeof stop === 'function' ? stop : null;
+}
+
+function route() {
+  const g = findGame(location.hash.slice(1) || null);
+  const user = auth.current();
+  if (g && user) { enterGame(g, user); return; }
+  if (g && !user) {
+    pendingGameId = g.id;
+    history.replaceState(null, '', location.pathname + location.search);
+    showHub();
+    openAuth('login', `「${g.title}」을(를) 플레이하려면 로그인하거나 게스트로 시작하세요.`);
+    return;
+  }
+  showHub();
+}
+window.addEventListener('hashchange', route);
 
 // ── 상단 바 / 히어로 ─────────────────────────────
 function renderAuthArea() {
@@ -178,15 +248,17 @@ function openProfile() {
   $('#logout-btn').onclick = () => {
     auth.logOut();
     profileDialog.close();
-    refresh();
+    location.hash = '';
+    showHub();
   };
   profileDialog.showModal();
 }
 
 // ── 공통 클릭 처리 ──────────────────────────────
 document.addEventListener('click', (e) => {
-  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-play],[data-open-auth]');
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-play],[data-open-auth],[data-go-hub]');
   if (!el) return;
+  if (el.hasAttribute('data-go-hub')) { location.hash = ''; return; }
   if (el.dataset.openAuth) {
     openAuth(el.dataset.openAuth as 'login' | 'signup');
     return;
@@ -205,5 +277,5 @@ function refresh() {
   renderGames();
 }
 
-refresh();
 renderCast();
+route();

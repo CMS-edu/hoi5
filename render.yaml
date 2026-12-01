@@ -1,0 +1,8 @@
+# Render Blueprint — Static Site
+# Render 대시보드에서 New → Blueprint → 이 저장소 선택
+services:
+  - type: web
+    name: cmstar-gaming-hub
+    runtime: static
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist

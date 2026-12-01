@@ -27,3 +27,9 @@ npm run dev
 - `src/data/teachers.ts` — 공용 선생님 로스터
 - `src/games/frontline/` — 한반도 전선 (`sim/` 로직, `render/` 화면, `map/` 지도)
 - `scripts/build-korea-mask.mjs` — 한반도 해안선 마스크 재생성 (`npm run map`)
+
+## 배포 (Render)
+
+`render.yaml`이 포함되어 있어요. Render 대시보드 → **New → Blueprint** → 이 저장소 선택.
+수동으로 만들 경우: Static Site, Build Command `npm ci && npm run build`, Publish Directory `dist`.
+한 페이지 앱(해시 라우팅: `#frontline`)이라 별도 리다이렉트 설정이 필요 없어요.

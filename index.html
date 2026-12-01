@@ -8,10 +8,12 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="logo" href="./"><span class="star">★</span> CMSTAR's Gaming Hub <small>대전과학고 미니게임 모음</small></a>
-    <div id="auth-area"></div>
+    <a class="logo" href="#" data-go-hub><span class="star">★</span> CMSTAR's Gaming Hub <small id="game-title"></small><small class="tagline">대전과학고 미니게임 모음</small></a>
+    <div class="top-right"><button id="back-btn" class="ghost hidden" data-go-hub>← 허브로</button><div id="auth-area"></div></div>
   </header>
 
+  <main id="game-view" class="game-root hidden"></main>
+  <div id="hub-view">
   <main class="hub">
     <section class="hero">
       <h1>오늘은 <span class="hl">어떤 선생님</span>과 싸워볼까?</h1>
@@ -31,6 +33,7 @@
   </main>
 
   <footer class="footer">CMSTAR's Gaming Hub · 대전과학고 · 모든 게임은 오리지널 팬메이드 게임입니다</footer>
+  </div>
 
   <!-- 로그인 / 회원가입 -->
   <dialog id="auth-dialog" class="dialog">

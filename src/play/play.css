@@ -1,4 +1,5 @@
-body.play { display: flex; flex-direction: column; min-height: 100%; }
+html:has(body.play) { height: 100%; }
+body.play { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
 .game-root { flex: 1; display: flex; position: relative; min-height: 0; }
 
 .coming-soon {

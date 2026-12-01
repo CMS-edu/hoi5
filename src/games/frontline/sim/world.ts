@@ -7,7 +7,7 @@ import {
 } from './constants';
 import { Pathfinder } from './nav';
 import { MinHeap, Rng, josa } from './util';
-import { NATION_SUFFIXES, quoteFor } from './flavor';
+import { ALLY_NO, ALLY_YES, BETRAY, quoteFor } from './flavor';
 
 export const MAX_NATIONS = 8;
 const CS = 8; // 공간 해시 칸 크기(타일)
@@ -20,7 +20,9 @@ export const NATION_COLORS: Array<[number, number, number]> = [
 export interface Nation {
   id: number;
   name: string;
-  leader: Teacher | null;
+  /** 지휘관 (플레이어 나라는 null) */
+  commander: Teacher | null;
+  commanderName: string;
   isPlayer: boolean;
   color: [number, number, number];
   css: string;
@@ -42,8 +44,14 @@ export interface Nation {
   kills: number;
   losses: number;
   aiNext: number;
+  diploNext: number;
   fallenAt: number;
 }
+
+/** 플레이어에게 온 동맹 제안 */
+export interface Proposal { from: number; expires: number; }
+
+export interface DiploResult { ok: boolean; text: string; quote?: string; }
 
 export interface City {
   id: number;
@@ -111,7 +119,7 @@ export interface Front {
 }
 
 export interface Shot { x1: number; y1: number; x2: number; y2: number; type: UnitType; t: number; }
-export type EventKind = 'info' | 'city' | 'capital' | 'player';
+export type EventKind = 'info' | 'city' | 'capital' | 'player' | 'betray';
 export interface GameEvent { t: number; text: string; kind: EventKind; quote?: string; }
 
 export interface SetupOptions {
@@ -119,7 +127,8 @@ export interface SetupOptions {
   playerSlot: number; // 시작 수도 인덱스(0..7)
   playerName: string;
   difficulty: Difficulty;
-  leaders: Teacher[]; // AI 지도자 후보 (섞인 상태)
+  /** AI 나라 지휘관 (교과가 곧 나라 이름) — 수도 순서대로, 플레이어 칸은 건너뜀 */
+  commanders: Teacher[];
 }
 
 interface BorderList { tiles: number[]; dx: number[]; dy: number[]; }
@@ -158,6 +167,17 @@ export class World {
   private cellCount: Uint16Array;
 
   borders = new Map<number, BorderList>();
+
+  // ── 외교 ──
+  allied: boolean[][] = [];
+  allySince: number[][] = [];
+  /** 이 시각 전까지 다시 동맹 불가 */
+  allyCooldown: number[][] = [];
+  /** [a][b] = a가 b에게 품은 원한 (배신당하면 증가, 시간이 지나면 감소) */
+  grudge: number[][] = [];
+  /** 같은 상대에게 다시 제안할 수 있는 시각 [a][b] */
+  proposeAgain: number[][] = [];
+  proposals: Proposal[] = [];
   borderLen: number[][] = [];
 
   private nextId = 1;
@@ -191,16 +211,16 @@ export class World {
 
     // ── 세력 생성 ──
     const capitals = this.cities.filter((c) => c.startCapital);
-    const suffixes = this.rng.shuffle([...NATION_SUFFIXES]);
     let leaderI = 0;
     capitals.forEach((cap, id) => {
       const isPlayer = id === opts.playerSlot;
-      const leader = isPlayer ? null : opts.leaders[leaderI++ % opts.leaders.length];
+      const commander = isPlayer ? null : opts.commanders[leaderI++ % opts.commanders.length];
       const color = NATION_COLORS[id];
       this.nations.push({
         id,
-        name: isPlayer ? `${opts.playerName} 연합` : `${leader!.name} ${suffixes[id % suffixes.length]}`,
-        leader,
+        name: isPlayer ? '학생회' : commander!.subject,
+        commander,
+        commanderName: isPlayer ? opts.playerName : commander!.name,
         isPlayer,
         color,
         css: `rgb(${color.join(',')})`,
@@ -222,11 +242,18 @@ export class World {
         kills: 0,
         losses: 0,
         aiNext: 1 + id * 0.25,
+        diploNext: 20 + id * 1.5,
         fallenAt: -1,
       });
     });
     this.playerId = opts.playerSlot;
-    this.borderLen = this.nations.map(() => this.nations.map(() => 0));
+    const grid = (v: number) => this.nations.map(() => this.nations.map(() => v));
+    this.borderLen = grid(0);
+    this.allied = this.nations.map(() => this.nations.map(() => false));
+    this.allySince = grid(0);
+    this.allyCooldown = grid(0);
+    this.grudge = grid(0);
+    this.proposeAgain = grid(0);
 
     this.partitionTerritory(capitals);
 
@@ -331,7 +358,7 @@ export class World {
   assignFront(divs: Division[], enemy: number): Front | null {
     if (!divs.length) return null;
     const nation = divs[0].nation;
-    if (enemy === nation || !this.nations[enemy]?.alive) return null;
+    if (enemy === nation || !this.nations[enemy]?.alive || this.allied[nation][enemy]) return null;
     let f = this.fronts.find((fr) => fr.nation === nation && fr.enemy === enemy);
     if (!f) {
       f = { id: this.nextId++, nation, enemy, divisions: [], offensive: false, points: [] };
@@ -454,6 +481,7 @@ export class World {
       this.updateSupply();
       this.scanBorders();
       for (const f of [...this.fronts]) this.updateFront(f);
+      this.proposals = this.proposals.filter((p) => p.expires > this.time && this.nations[p.from].alive);
     }
 
     this.thinkAI();
@@ -506,7 +534,7 @@ export class World {
     let best: Soldier | null = null, bestScore = Infinity, bestD = 0;
     const mult = DAMAGE_MULT[s.type];
     this.forNear(s.x, s.y, r, (o) => {
-      if (o.nation === s.nation || !o.alive) return;
+      if (!o.alive || !this.hostile(o.nation, s.nation)) return;
       const d = Math.hypot(o.x - s.x, o.y - s.y);
       if (d > r || d < st.minRange) return;
       const score = d / mult[o.type] + (d > st.range ? 6 : 0);
@@ -609,7 +637,7 @@ export class World {
     apply(t, 1);
     if (st.splash > 0) {
       this.forNear(t.x, t.y, st.splash, (o) => {
-        if (o !== t && o.alive && o.nation !== s.nation && Math.hypot(o.x - t.x, o.y - t.y) <= st.splash) apply(o, 0.5);
+        if (o !== t && o.alive && this.hostile(o.nation, s.nation) && Math.hypot(o.x - t.x, o.y - t.y) <= st.splash) apply(o, 0.5);
       });
     }
   }
@@ -717,7 +745,7 @@ export class World {
         if (x < 1 || y < 1 || x >= W - 1 || y >= H - 1) continue;
         const t = y * W + x;
         const o = owner[t];
-        if (o === me || o < 0) continue;
+        if (o === me || o < 0 || this.allied[me][o]) continue;
         if (this.cityAt[t] >= 0) continue; // 도시는 포위(updateCities)로만 점령
         // 내 땅과 맞닿은 타일만 (전선이 한 칸씩 밀린다)
         const adj = (owner[t - 1] === me ? 1 : 0) + (owner[t + 1] === me ? 1 : 0) +
@@ -746,9 +774,12 @@ export class World {
       this.forNear(c.x, c.y, r, (s) => {
         if (s.alive && Math.hypot(s.x - c.x, s.y - c.y) <= r) cnt[s.nation] += STATS[s.type].capture + 0.3;
       });
-      let att = -1, best = 0;
-      for (let n = 0; n < MAX_NATIONS; n++) if (n !== o && cnt[n] > best) { best = cnt[n]; att = n; }
-      if (att >= 0 && cnt[o] === 0) {
+      let att = -1, best = 0, def = 0;
+      for (let n = 0; n < this.nations.length; n++) {
+        if (n === o || this.allied[o][n]) def += cnt[n];
+        else if (cnt[n] > best) { best = cnt[n]; att = n; }
+      }
+      if (att >= 0 && def === 0) {
         c.siegeBy = att;
         c.garrison -= best * CITY.siegePerSoldier * dt;
         if (c.garrison <= 0) {
@@ -775,7 +806,7 @@ export class World {
         const dmg = isCap ? CITY.capitalDmg : CITY.cityDmg;
         let shots = 0;
         this.forNear(c.x, c.y, CITY.turretRange, (s) => {
-          if (shots >= 2 || !s.alive || s.nation === o || Math.hypot(s.x - c.x, s.y - c.y) > CITY.turretRange) return;
+          if (shots >= 2 || !s.alive || !this.hostile(s.nation, o) || Math.hypot(s.x - c.x, s.y - c.y) > CITY.turretRange) return;
           shots++;
           this.shots.push({ x1: c.x, y1: c.y, x2: s.x, y2: s.y, type: UnitType.Armor, t: this.time });
           s.hp -= dmg;
@@ -820,6 +851,8 @@ export class World {
   private collapse(loser: Nation, winner: Nation, c: City) {
     loser.alive = false;
     loser.fallenAt = this.time;
+    for (const n of this.nations) { this.allied[loser.id][n.id] = this.allied[n.id][loser.id] = false; }
+    this.proposals = this.proposals.filter((p) => p.from !== loser.id);
     // 남은 영토·도시 합병
     for (let i = 0; i < this.owner.length; i++) {
       if (this.owner[i] === loser.id) { this.owner[i] = winner.id; this.markDirty(i); }
@@ -840,7 +873,7 @@ export class World {
     this.pushEvent(
       `💥 ${josa(winner.name, '이', '가')} ${loser.name}의 수도 ${josa(c.name, '을', '를')} 함락! ${loser.name} 멸망`,
       'capital',
-      winner.leader ? `${winner.leader.name}: “${quoteFor(winner.leader, this.rng)}”` : undefined,
+      winner.commander ? `${winner.commander.name} 지휘관: “${quoteFor(winner.commander, this.rng)}”` : undefined,
     );
   }
 
@@ -1003,6 +1036,121 @@ export class World {
     });
   }
 
+  // ───────────────────────── 외교 ─────────────────────────
+  hostile(a: number, b: number) { return a !== b && !this.allied[a][b]; }
+
+  alliesOf(n: number) { return this.nations.filter((o) => o.alive && this.allied[n][o.id]); }
+
+  /** AI(ai)가 other와 동맹을 원하는 정도와 이유 */
+  allianceWish(ai: Nation, other: Nation): { score: number; reason: string } {
+    let score = 0.15;
+    let reason = '';
+    const threats = this.nations.filter((o) => o.alive && o.id !== ai.id && o.id !== other.id &&
+      this.hostile(ai.id, o.id) && this.borderLen[ai.id][o.id] > 4);
+    const maxThreat = threats.reduce((m, o) => Math.max(m, o.strength), 0);
+    if (maxThreat > ai.strength * 1.05) { score += 0.35; reason = '더 강한 적이 있으니 손을 잡는 게 좋겠어.'; }
+    if (other.strength > ai.strength * 1.25) { score += 0.2; reason ||= '너희와 싸우는 건 손해야.'; }
+    if (ai.strength > other.strength * 1.8) { score -= 0.45; reason = '너희는 우리에게 필요 없어.'; }
+    const allies = this.alliesOf(ai.id).length;
+    if (allies >= 2) { score -= 0.3; reason = '이미 동맹이 충분해.'; }
+    if (this.grudge[ai.id][other.id] > 0.05) { score -= this.grudge[ai.id][other.id]; reason = '배신한 걸 잊지 않았어.'; }
+    if (this.time < this.allyCooldown[ai.id][other.id]) { score -= 1; reason = '동맹이 깨진 지 얼마 안 됐어.'; }
+    return { score, reason: reason || (score >= 0.45 ? '좋아.' : '지금은 생각 없어.') };
+  }
+
+  /** 동맹 제안. 상대가 AI면 즉시 판단, 플레이어면 제안 대기 목록에 */
+  proposeAlliance(from: number, to: number): DiploResult {
+    const a = this.nations[from], b = this.nations[to];
+    if (!a.alive || !b.alive || from === to) return { ok: false, text: '제안할 수 없어요' };
+    if (this.allied[from][to]) return { ok: false, text: `이미 ${josa(b.name, '과', '와')} 동맹이에요` };
+    if (this.time < this.allyCooldown[from][to]) {
+      return { ok: false, text: `동맹이 깨진 지 얼마 안 됐어요 (${Math.ceil(this.allyCooldown[from][to] - this.time)}초 후 가능)` };
+    }
+    if (!b.isPlayer && this.time < this.proposeAgain[from][to]) {
+      return { ok: false, text: `방금 거절당했어요 (${Math.ceil(this.proposeAgain[from][to] - this.time)}초 후 다시 제안 가능)` };
+    }
+    if (b.isPlayer) {
+      if (!this.proposals.some((p) => p.from === from)) this.proposals.push({ from, expires: this.time + 25 });
+      return { ok: true, text: '제안 전송' };
+    }
+    const wish = this.allianceWish(b, a);
+    const quoteBy = b.commander ? `${b.commander.name} 지휘관` : b.name;
+    if (wish.score >= 0.45) {
+      this.makeAlliance(from, to);
+      return { ok: true, text: `🤝 ${josa(b.name, '과', '와')} 동맹을 맺었습니다`, quote: `${quoteBy}: “${this.rng.pick(ALLY_YES)}”` };
+    }
+    this.proposeAgain[from][to] = this.time + 20;
+    return { ok: false, text: `❌ ${josa(b.name, '이', '가')} 동맹을 거절했습니다`, quote: `${quoteBy}: “${wish.reason} ${this.rng.pick(ALLY_NO)}”` };
+  }
+
+  answerProposal(from: number, accept: boolean) {
+    this.proposals = this.proposals.filter((p) => p.from !== from);
+    const n = this.nations[from];
+    if (!n.alive) return;
+    if (accept) this.makeAlliance(from, this.playerId);
+    else { this.grudge[from][this.playerId] += 0.1; this.pushEvent(`${n.name}의 동맹 제안을 거절했습니다`, 'info'); }
+  }
+
+  makeAlliance(a: number, b: number) {
+    this.allied[a][b] = this.allied[b][a] = true;
+    this.allySince[a][b] = this.allySince[b][a] = this.time;
+    this.proposals = this.proposals.filter((p) => !(p.from === a && b === this.playerId) && !(p.from === b && a === this.playerId));
+    // 서로를 향한 전선 해제
+    for (const f of [...this.fronts]) {
+      if ((f.nation === a && f.enemy === b) || (f.nation === b && f.enemy === a)) {
+        for (const d of f.divisions) { d.front = null; d.path = null; }
+        this.fronts = this.fronts.filter((x) => x !== f);
+      }
+    }
+    const A = this.nations[a], B = this.nations[b];
+    this.pushEvent(`🤝 ${A.name} ↔ ${B.name} 동맹 체결`, A.isPlayer || B.isPlayer ? 'player' : 'info');
+  }
+
+  breakAlliance(by: number, other: number, quote?: string) {
+    if (!this.allied[by][other]) return;
+    this.allied[by][other] = this.allied[other][by] = false;
+    this.allyCooldown[by][other] = this.allyCooldown[other][by] = this.time + 45;
+    this.grudge[other][by] = Math.min(1, this.grudge[other][by] + 0.6);
+    const A = this.nations[by], B = this.nations[other];
+    this.pushEvent(`💔 ${josa(A.name, '이', '가')} ${josa(B.name, '과', '와')}의 동맹을 파기했습니다! 전쟁 재개`,
+      A.isPlayer || B.isPlayer ? 'betray' : 'info', quote);
+  }
+
+  private aiDiplomacy(n: Nation) {
+    // 원한은 서서히 풀린다
+    for (const o of this.nations) this.grudge[n.id][o.id] = Math.max(0, this.grudge[n.id][o.id] - 0.08);
+
+    const hostileNb = this.nations.filter((o) => o.alive && this.hostile(n.id, o.id) && this.borderLen[n.id][o.id] > 4);
+    const quote = n.commander ? `${n.commander.name} 지휘관: “${this.rng.pick(BETRAY)}”` : undefined;
+
+    // ── 배신 ──
+    for (const ally of this.alliesOf(n.id)) {
+      const age = this.time - this.allySince[n.id][ally.id];
+      if (age < 60 || this.borderLen[n.id][ally.id] < 5) continue;
+      const noEnemies = hostileNb.length === 0;
+      const greedy = n.strength > ally.strength * 2.2 && this.rng.next() < 0.12;
+      if (noEnemies || greedy) { this.breakAlliance(n.id, ally.id, quote); return; }
+    }
+
+    // ── 동맹 제안 ──
+    if (this.alliesOf(n.id).length >= 2) return;
+    if (this.time < 25) return;
+    const primary = this.aiPrimaryTarget(n, hostileNb);
+    // 가장 위협적인 적: 그 적과 맞닿은 나라끼리 손을 잡는다
+    const threat = hostileNb.reduce<Nation | null>((m, o) => (!m || o.strength > m.strength ? o : m), null);
+    const candidates = this.rng.shuffle(this.nations.filter((o) =>
+      o.alive && o.id !== n.id && !this.allied[n.id][o.id] && o !== primary && o !== threat &&
+      this.borderLen[n.id][o.id] > 4 && (!threat || this.borderLen[o.id][threat.id] > 4) &&
+      this.time >= this.proposeAgain[n.id][o.id] && this.time >= this.allyCooldown[n.id][o.id]));
+    for (const c of candidates) {
+      if (this.allianceWish(n, c).score < 0.6) continue;
+      if (c.isPlayer && this.proposals.length) continue;
+      this.proposeAgain[n.id][c.id] = this.time + 90;
+      if (c.isPlayer) { this.proposeAlliance(n.id, c.id); return; }
+      if (this.allianceWish(c, n).score >= 0.45) { this.makeAlliance(n.id, c.id); return; }
+    }
+  }
+
   // ───────────────────────── AI ─────────────────────────
   private thinkAI() {
     const think = DIFFICULTY[this.difficulty].aiThink;
@@ -1014,7 +1162,11 @@ export class World {
   }
 
   private aiTurn(n: Nation) {
-    const neighbors = this.nations.filter((o) => o.alive && o.id !== n.id && this.borderLen[n.id][o.id] > 4);
+    if (this.time >= n.diploNext) {
+      n.diploNext = this.time + 8 + this.rng.next() * 6;
+      this.aiDiplomacy(n);
+    }
+    const neighbors = this.nations.filter((o) => o.alive && this.hostile(n.id, o.id) && this.borderLen[n.id][o.id] > 4);
     const myDivs = this.divisions.filter((d) => d.nation === n.id);
 
     // ── 생산 ──

@@ -114,3 +114,9 @@
 .record-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
 
 .footer { text-align: center; color: var(--muted); font-size: 12px; padding: 24px 16px 32px; border-top: 1px solid var(--line); }
+
+.top-right { display: flex; align-items: center; gap: 8px; }
+#game-title { color: var(--text); font-size: 16px; font-weight: 800; }
+#game-title:empty { display: none; }
+body.play .logo .tagline { display: none; }
+body.play .hero, body.play #hub-view { display: none; }

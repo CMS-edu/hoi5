@@ -1,9 +1,9 @@
 // 한반도 전선 — 게임 진입점: 시작 화면, 입력, HUD, 결과 화면.
 import './frontline.css';
 import type { GameContext, GameModule } from '../../shared/games';
-import { TEACHERS } from '../../data/teachers';
+import { TEACHERS, type Teacher } from '../../data/teachers';
 import { DIFFICULTY, GAME_LENGTH, STATS, TICK, UNIT_TYPES, UnitType, type Difficulty } from './sim/constants';
-import { World, type Division } from './sim/world';
+import { World, type Division, type Nation } from './sim/world';
 import { Renderer, type DrawState } from './render/renderer';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -31,8 +31,9 @@ const HTML = `
   </div>
 
   <aside class="fl-side hidden">
-    <h4>세력 순위</h4>
+    <h4>세력 순위 <small>클릭: 외교</small></h4>
     <ol class="fl-rank"></ol>
+    <div class="fl-nation-panel hidden"></div>
     <h4>내 전선</h4>
     <div class="fl-fronts"></div>
   </aside>
@@ -40,6 +41,8 @@ const HTML = `
   <div class="fl-log"></div>
   <div class="fl-banner hidden"></div>
   <div class="fl-toast hidden"></div>
+  <div class="fl-tip hidden"></div>
+  <div class="fl-proposals"></div>
 
   <div class="fl-bottom hidden">
     <div class="fl-prod">
@@ -66,7 +69,7 @@ const HTML = `
     <div class="fl-panel">
       <div class="fl-kicker">실시간 국가 운영 전략</div>
       <h1>🗺️ 한반도 전선</h1>
-      <p class="fl-desc">8개 세력 중 하나를 골라 10분 안에 한반도를 차지하세요. 다른 세력은 모두 <b>선생님</b>들이 이끕니다.</p>
+      <p class="fl-desc">당신은 <b>학생회</b>! 8곳 중 시작 지역을 골라 10분 안에 한반도를 차지하세요. 나머지 7개 나라는 <b>교과</b>이고, 각 교과 선생님이 지휘관입니다.</p>
       <h3>시작 지역</h3>
       <div class="fl-slots"></div>
       <h3>난이도</h3>
@@ -78,7 +81,7 @@ const HTML = `
         <small>화살표 방향이 유리 (피해 1.75~2배)</small>
       </div>
       <button class="primary fl-go">⚔️ 전쟁 시작</button>
-      <button class="ghost fl-reroll">🎲 선생님 다시 뽑기</button>
+      <button class="ghost fl-reroll">🎲 교과 · 지휘관 다시 뽑기</button>
     </div>
   </div>
 
@@ -93,6 +96,8 @@ const HTML = `
       <tr><td>G</td><td>전선 공세 ↔ 방어 전환 (공세: 국경 너머로 진격)</td></tr>
       <tr><td>H</td><td>정지 · 참호 (5초 뒤 방어 +15%)</td></tr>
       <tr><td>Q</td><td>모든 부대 선택</td></tr>
+      <tr><td>마우스 올리기</td><td>나라 · 지휘관 · 도시 · 부대 정보</td></tr>
+      <tr><td>순위표 클릭 / 빈 땅 클릭</td><td>외교 창: 동맹 제안 · 파기</td></tr>
       <tr><td>1 · 2 · 3</td><td>보병 · 기갑 · 포병 생산</td></tr>
       <tr><td>휠 / WASD · 방향키 / 가운데 버튼 드래그</td><td>확대·축소 / 화면 이동</td></tr>
       <tr><td>Space</td><td>일시정지</td></tr>
@@ -104,6 +109,7 @@ const HTML = `
       <li><b>수도를 함락하면 그 세력은 멸망</b>하고 영토를 흡수합니다.</li>
       <li>도시와 연결이 끊긴 땅(포위)의 부대는 공격력 −30%, 보충 불가.</li>
       <li>산지: 이동 느림, 방어 +30% · 강: 이동 느림, 강 위에서 공격 −25%.</li>
+      <li><b>동맹</b>: 동맹끼리는 싸우지 않고 땅도 빼앗지 않습니다. 언제든 파기할 수 있지만, 파기하면 45초간 재동맹 불가 + 상대가 원한을 품어요. AI도 강해지면 배신합니다!</li>
       <li>10분이 지나면 점수(영토 + 도시) 1위가 승리합니다.</li>
     </ul>
     <button class="primary fl-help-close">닫기</button>
@@ -114,7 +120,8 @@ class Game {
   private el: HTMLElement;
   private world!: World;
   private renderer!: Renderer;
-  private leaders = [...TEACHERS];
+  private commanders: Teacher[] = [];
+  private focusNation = -1;
   private slot = 1; // 기본: 대전 (우리 학교!)
   private diff: Difficulty = 'normal';
   private started = false;
@@ -147,9 +154,16 @@ class Game {
 
   private $<T extends HTMLElement>(sel: string) { return this.el.querySelector(sel) as T; }
 
+  /** 교과 7개를 뽑고(과학 4과목은 항상 포함) 각 교과에서 지휘관 1명 */
   private shuffleLeaders() {
-    const a = this.leaders;
-    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    const shuffle = <T,>(a: T[]) => {
+      for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+      return a;
+    };
+    const subjects = [...new Set(TEACHERS.map((t) => t.subject))];
+    const core = ['물리', '화학', '생명', '지구과학'];
+    const picked = [...core, ...shuffle(subjects.filter((x) => !core.includes(x))).slice(0, 3)];
+    this.commanders = shuffle(picked).map((sub) => shuffle(TEACHERS.filter((t) => t.subject === sub))[0]);
   }
 
   private newWorld() {
@@ -158,11 +172,13 @@ class Game {
       playerSlot: this.slot,
       playerName: this.ctx.user.nickname,
       difficulty: this.diff,
-      leaders: this.leaders,
+      commanders: this.commanders,
     });
     this.renderer?.setWorld(this.world);
     this.eventsSeen = 0;
+    this.focusNation = -1;
     this.draw.selected.clear();
+    if (this.el) { this.$('.fl-proposals').innerHTML = ''; this.$('.fl-proposals').dataset.key = ''; this.$('.fl-nation-panel').classList.add('hidden'); }
   }
 
   // ───────────── 시작 화면 ─────────────
@@ -172,7 +188,7 @@ class Game {
       <button class="fl-slot ${n.id === this.slot ? 'on' : ''}" data-slot="${n.id}">
         <span class="sw" style="background:${n.css}"></span>
         <span class="cap">${esc(w.cities[n.capital].name)}</span>
-        <span class="who">${n.isPlayer ? '👉 나' : `${esc(n.name)}`}</span>
+        <span class="who">${n.isPlayer ? '👉 학생회 (나)' : `${esc(n.name)} · ${esc(n.commanderName)}`}</span>
         <span class="size">${((n.tiles / w.map.landCount) * 100).toFixed(0)}%</span>
       </button>`).join('');
     this.el.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((b) => b.classList.toggle('on', b.dataset.diff === this.diff));
@@ -198,8 +214,12 @@ class Game {
   // ───────────── UI 바인딩 ─────────────
   private bindUI() {
     this.el.addEventListener('click', (e) => {
+      const li = (e.target as HTMLElement).closest<HTMLElement>('[data-nation]');
+      if (li && this.started) { this.openNation(Number(li.dataset.nation)); return; }
       const t = (e.target as HTMLElement).closest<HTMLElement>('button');
       if (!t) return;
+      if (t.dataset.diplo) { this.diplomacy(t.dataset.diplo, Number(t.dataset.target)); return; }
+      if (t.dataset.answer) { this.world.answerProposal(Number(t.dataset.from), t.dataset.answer === 'yes'); this.updateHud(); return; }
       if (t.dataset.slot) this.chooseSlot(Number(t.dataset.slot));
       else if (t.dataset.diff) { this.diff = t.dataset.diff as Difficulty; this.newWorld(); this.renderStart(); }
       else if (t.classList.contains('fl-go')) this.startGame();
@@ -305,6 +325,8 @@ class Game {
         this.draw.moveMarker = { x: wx, y: wy, t: this.world.time };
       }
     });
+    this.on(canvas, 'mousemove', (e) => { if (!this.drag) this.updateTip(e); });
+    this.on(canvas, 'mouseleave', () => this.$('.fl-tip').classList.add('hidden'));
     this.on(window, 'mousemove', (e) => {
       if (!this.drag) return;
       const [x, y] = pos(e);
@@ -339,6 +361,7 @@ class Game {
         const enemy = this.ownerAt(wx, wy);
         const me = this.world.playerId;
         if (enemy < 0 || enemy === me) return this.flashBanner('적 세력의 영토를 클릭해야 해요');
+        if (this.world.allied[me][enemy]) return this.flashBanner('동맹국에는 전선을 만들 수 없어요 (먼저 동맹 파기)');
         if (this.world.borderLen[me][enemy] === 0) return this.flashBanner('그 세력과는 국경이 맞닿아 있지 않아요');
         const f = this.world.assignFront(this.selectedList(), enemy);
         if (f) this.flashBanner(`🛡️ ${this.world.nations[enemy].name} 방면 전선에 ${f.divisions.length}개 부대 배치 · G: 공세`);
@@ -402,6 +425,10 @@ class Game {
         }
       }
       if (best) { if (add && next.has(best)) next.delete(best); else next.add(best); }
+      else {
+        const o = this.ownerAt(wx, wy);
+        if (o >= 0 && o !== me) this.openNation(o);
+      }
     }
     this.draw.selected = next;
   }
@@ -434,6 +461,138 @@ class Game {
     this.raf = requestAnimationFrame(this.frame);
   };
 
+  // ───────────── 툴팁 · 외교 ─────────────
+  private relation(n: Nation) {
+    const w = this.world;
+    if (n.isPlayer) return '<span class="rel me">나</span>';
+    if (!n.alive) return '<span class="rel dead">멸망</span>';
+    return w.allied[w.playerId][n.id] ? '<span class="rel ally">🤝 동맹</span>' : '<span class="rel war">⚔️ 전쟁</span>';
+  }
+
+  private commanderLine(n: Nation) {
+    return n.commander
+      ? `지휘관 <b>${esc(n.commander.name)}</b> 선생님 <small>(${esc(n.commander.subject)})</small>`
+      : `지휘관 <b>${esc(n.commanderName)}</b> <small>(학생회장 · 나)</small>`;
+  }
+
+  private nationStats(n: Nation) {
+    const w = this.world;
+    const men = n.typeCounts[0] + n.typeCounts[1] + n.typeCounts[2];
+    return `수도 ${esc(w.cities[n.capital].name)} · 영토 ${((n.tiles / w.map.landCount) * 100).toFixed(1)}% · 도시 ${n.cities} · 병력 ${men}`;
+  }
+
+  private updateTip(e: MouseEvent) {
+    const tip = this.$('.fl-tip');
+    if (!this.started) { tip.classList.add('hidden'); return; }
+    const r = this.renderer.canvas.getBoundingClientRect();
+    const sx = e.clientX - r.left, sy = e.clientY - r.top;
+    const [wx, wy] = this.renderer.toWorld(sx, sy);
+    const w = this.world;
+    const pick = Math.max(2, 8 / this.renderer.cam.zoom);
+    let html = '';
+    // 도시
+    const city = w.cities.find((c) => Math.hypot(c.x - wx, c.y - wy) < Math.max(2.5, 10 / this.renderer.cam.zoom));
+    // 병사
+    let sol = null as (typeof w.soldiers)[number] | null, bd = pick;
+    for (const s of w.soldiers) { const d = Math.hypot(s.x - wx, s.y - wy); if (d < bd) { bd = d; sol = s; } }
+    if (city && city.owner >= 0) {
+      const n = w.nations[city.owner];
+      const cap = n.capital === city.id;
+      html = `<div class="h"><span class="sw" style="background:${n.css}"></span>${cap ? '★ ' : ''}${esc(city.name)}${cap ? ' <small>(수도)</small>' : ''}</div>
+        <div>${esc(n.name)} ${this.relation(n)}</div>
+        <div>${this.commanderLine(n)}</div>
+        <div>수비대 ${Math.ceil(city.garrison)} / ${city.maxGarrison}${city.siegeBy >= 0 ? ` · <b class="warn">${esc(w.nations[city.siegeBy].name)}이(가) 포위 중!</b>` : ''}</div>`;
+    } else if (sol) {
+      const n = w.nations[sol.nation], d = sol.div;
+      html = `<div class="h"><span class="sw" style="background:${n.css}"></span>${esc(n.name)} ${STATS[d.type].name} ${this.relation(n)}</div>
+        <div>${this.commanderLine(n)}</div>
+        <div>병력 ${d.soldiers.length} / ${STATS[d.type].divisionSize}${d.engaged ? ' · <b class="warn">교전 중</b>' : ''}${d.front ? ` · ${esc(w.nations[d.front.enemy].name)} 방면 ${d.front.offensive ? '공세' : '방어'}` : ''}</div>`;
+    } else {
+      const o = this.ownerAt(wx, wy);
+      if (o >= 0) {
+        const n = w.nations[o];
+        html = `<div class="h"><span class="sw" style="background:${n.css}"></span>${esc(n.name)} ${this.relation(n)}</div>
+          <div>${this.commanderLine(n)}</div>
+          <div class="dim">${this.nationStats(n)}</div>
+          ${n.isPlayer ? '' : '<div class="dim">클릭: 외교</div>'}`;
+      }
+    }
+    if (!html) { tip.classList.add('hidden'); return; }
+    tip.innerHTML = html;
+    tip.classList.remove('hidden');
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    tip.style.left = `${Math.min(sx + 16, r.width - tw - 8)}px`;
+    tip.style.top = `${Math.min(sy + 16, r.height - th - 8)}px`;
+  }
+
+  private openNation(id: number) {
+    this.focusNation = this.focusNation === id ? -1 : id;
+    this.renderNationPanel();
+    this.updateHud();
+  }
+
+  private renderNationPanel() {
+    const panel = this.$('.fl-nation-panel');
+    const w = this.world;
+    const n = w.nations[this.focusNation];
+    if (!n || n.isPlayer) { panel.classList.add('hidden'); return; }
+    const me = w.playerId;
+    const ally = w.allied[me][n.id];
+    const cd = w.allyCooldown[me][n.id] - w.time;
+    let btn = '';
+    if (!n.alive) btn = '';
+    else if (ally) btn = `<button class="danger" data-diplo="break" data-target="${n.id}">💔 동맹 파기</button>`;
+    else if (cd > 0) btn = `<button disabled>재동맹까지 ${Math.ceil(cd)}초</button>`;
+    else if (w.proposeAgain[me][n.id] > w.time) btn = `<button disabled>다시 제안까지 ${Math.ceil(w.proposeAgain[me][n.id] - w.time)}초</button>`;
+    else btn = `<button class="ok" data-diplo="ally" data-target="${n.id}">🤝 동맹 제안</button>`;
+    const allies = w.alliesOf(n.id).map((a) => esc(a.name)).join(', ') || '없음';
+    panel.innerHTML = `
+      <div class="h"><span class="sw" style="background:${n.css}"></span><b>${esc(n.name)}</b> ${this.relation(n)}
+        <button class="x" data-diplo="close" data-target="-1">✕</button></div>
+      <div>${this.commanderLine(n)}</div>
+      <div class="dim">${n.alive ? this.nationStats(n) : '멸망한 나라'}</div>
+      <div class="dim">동맹: ${allies}${w.grudge[n.id][me] > 0.05 ? ' · <b class="warn">나에게 원한</b>' : ''}</div>
+      ${btn}`;
+    panel.classList.remove('hidden');
+  }
+
+  private diplomacy(action: string, target: number) {
+    const w = this.world;
+    if (action === 'close') { this.focusNation = -1; this.renderNationPanel(); return; }
+    if (!this.started || w.over) return;
+    if (action === 'ally') {
+      const r = w.proposeAlliance(w.playerId, target);
+      w.pushEvent(r.text, r.ok ? 'player' : 'info', r.quote);
+      if (!r.ok) this.flashBanner(r.text.replace(/^❌ /, ''), 2500);
+    } else if (action === 'break') {
+      w.breakAlliance(w.playerId, target);
+    }
+    this.renderNationPanel();
+    this.updateHud();
+  }
+
+  private renderProposals() {
+    const w = this.world;
+    const box = this.$('.fl-proposals');
+    const key = w.proposals.map((p) => p.from).join(',');
+    if (box.dataset.key === key) {
+      box.querySelectorAll<HTMLElement>('[data-left]').forEach((el) => {
+        const p = w.proposals.find((x) => x.from === Number(el.dataset.left));
+        if (p) el.textContent = `${Math.ceil(p.expires - w.time)}초`;
+      });
+      return;
+    }
+    box.dataset.key = key;
+    box.innerHTML = w.proposals.map((p) => {
+      const n = w.nations[p.from];
+      return `<div class="fl-prop">
+        <div class="h"><span class="sw" style="background:${n.css}"></span>🤝 <b>${esc(n.name)}</b>이(가) 동맹을 제안합니다 <small data-left="${n.id}"></small></div>
+        <div class="dim">${this.commanderLine(n)} · ${this.nationStats(n)}</div>
+        <div class="row"><button class="ok" data-answer="yes" data-from="${n.id}">수락</button><button data-answer="no" data-from="${n.id}">거절</button></div>
+      </div>`;
+    }).join('');
+  }
+
   private updateHud() {
     const w = this.world, p = w.player;
     const set = (k: string, v: string) => { this.$(`[data-k="${k}"]`).textContent = v; };
@@ -450,9 +609,9 @@ class Game {
 
     // 순위
     this.$('.fl-rank').innerHTML = w.ranking().map((n) => `
-      <li class="${n.alive ? '' : 'dead'} ${n.isPlayer ? 'me' : ''}">
+      <li class="${n.alive ? '' : 'dead'} ${n.isPlayer ? 'me' : ''} ${n.id === this.focusNation ? 'focus' : ''}" data-nation="${n.id}">
         <span class="sw" style="background:${n.css}"></span>
-        <span class="nm">${esc(n.name)}${n.leader ? `<small>${esc(n.leader.subject)}</small>` : ''}</span>
+        <span class="nm">${w.allied[w.playerId][n.id] ? '🤝 ' : ''}${esc(n.name)}<small>${esc(n.commanderName)}</small></span>
         <span class="pct">${n.alive ? ((n.tiles / w.map.landCount) * 100).toFixed(1) + '%' : '멸망'}</span>
       </li>`).join('');
 
@@ -490,6 +649,8 @@ class Game {
       info.innerHTML = `<b>선택 ${sel.length}개 부대</b> · 병력 ${men} · ` +
         counts.map((c, t) => (c ? `${UNIT_ICON[t]} ${STATS[t as UnitType].short} ${c}` : '')).filter(Boolean).join(' · ');
     }
+    this.renderProposals();
+    if (this.focusNation >= 0) this.renderNationPanel();
     const banner = this.$('.fl-banner');
     if (this.draw.frontMode) { banner.textContent = '🛡️ 전선을 만들 적 세력의 영토를 클릭하세요 (Esc 취소)'; banner.classList.remove('hidden'); }
 
@@ -502,7 +663,7 @@ class Game {
       const log = this.$('.fl-log');
       log.prepend(row);
       while (log.children.length > 7) log.lastElementChild!.remove();
-      if (ev.kind === 'capital') this.toast(ev.text, ev.quote);
+      if (ev.kind === 'capital' || ev.kind === 'betray') this.toast(ev.text, ev.quote);
     }
   }
 
@@ -570,7 +731,6 @@ class Game {
 
 const mod: GameModule = {
   start(ctx) {
-    document.body.classList.add('fl-fullscreen');
     const g = new Game(ctx);
     return () => g.destroy();
   },
