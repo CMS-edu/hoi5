@@ -2,7 +2,7 @@
 import { generateMap, isPlayable, type GameMap } from '../map/mapgen';
 import type { Teacher } from '../../../data/teachers';
 import {
-  BONUS, CAPTURE, CITY, COMBAT, DAMAGE_MULT, DIFFICULTY, ECONOMY, SEA_DAMAGE_TAKEN, SEA_SPEED, STATS, TICK, UnitType,
+  BONUS, OVEREXTEND, CAPTURE, CITY, COMBAT, DAMAGE_MULT, DIFFICULTY, ECONOMY, SEA_DAMAGE_TAKEN, SEA_SPEED, STATS, TICK, UnitType,
   type Difficulty,
 } from './constants';
 import { Pathfinder } from './nav';
@@ -296,7 +296,7 @@ export class World {
     for (const n of this.nations) {
       const neighbors = this.nations.filter((o) => o !== n && this.borderLen[n.id][o.id] > 4).length;
       const share = n.tiles / this.map.landCount;
-      n.bonus = Math.max(0, Math.min(3, neighbors - 2 + (share < 0.08 ? 1 : 0) - (share > 0.2 ? 1 : 0)));
+      n.bonus = Math.max(0, Math.min(3, neighbors - 2 + (share < 0.08 ? 1 : 0) - (share > 0.2 ? 2 : 0)));
       n.money += BONUS.money * n.bonus;
       n.manpower += BONUS.manpower * n.bonus;
       n.incomeMult *= 1 + BONUS.income * n.bonus;
@@ -307,8 +307,9 @@ export class World {
     // ── 초기 부대 ──
     for (const n of this.nations) {
       const cap = this.cities[n.capital];
-      const extra = [UnitType.Infantry, UnitType.Artillery, UnitType.Infantry, UnitType.Armor, UnitType.Infantry, UnitType.Infantry];
-      const start = [UnitType.Infantry, UnitType.Infantry, UnitType.Infantry, UnitType.Armor, UnitType.Artillery, ...extra.slice(0, n.bonus * 2)];
+      const extra = [UnitType.Infantry, UnitType.Artillery, UnitType.Infantry, UnitType.Armor, UnitType.Infantry, UnitType.Infantry,
+        UnitType.Artillery, UnitType.Infantry, UnitType.Armor];
+      const start = [UnitType.Infantry, UnitType.Infantry, UnitType.Infantry, UnitType.Armor, UnitType.Artillery, ...extra.slice(0, n.bonus * BONUS.divisions)];
       start.forEach((t, k) => {
         const a = (k / start.length) * Math.PI * 2;
         this.spawnDivision(n.id, t, cap.x + Math.cos(a) * 6, cap.y + Math.sin(a) * 6);
@@ -959,22 +960,30 @@ export class World {
       tiles: n.tiles,
       cities: n.cities,
       capital: capOwned,
-      moneyTiles: n.tiles * ECONOMY.moneyPerTile,
+      moneyTiles: n.tiles * ECONOMY.moneyPerTile * this.overextend(n),
+      overextend: this.overextend(n),
       moneyCities: n.cities * ECONOMY.moneyPerCity,
       moneyCapital: capOwned ? ECONOMY.moneyCapital : 0,
-      mpTiles: n.tiles * ECONOMY.manpowerPerTile,
+      mpTiles: n.tiles * ECONOMY.manpowerPerTile * this.overextend(n),
       mpCities: n.cities * ECONOMY.manpowerPerCity,
       mpCapital: capOwned ? ECONOMY.manpowerCapital : 0,
       mult: n.incomeMult,
     };
   }
 
+  /** 큰 나라일수록 영토 수입 배율이 줄어든다 */
+  overextend(n: Nation) {
+    const share = n.tiles / this.map.landCount;
+    return share <= OVEREXTEND.start ? 1 : Math.max(OVEREXTEND.floor, 1 - (share - OVEREXTEND.start) * OVEREXTEND.slope);
+  }
+
   private updateEconomy(dt: number) {
     for (const n of this.nations) {
       if (!n.alive) { n.moneyRate = n.manpowerRate = 0; continue; }
       const capOwned = this.cities[n.capital].owner === n.id;
-      n.moneyRate = (n.tiles * ECONOMY.moneyPerTile + n.cities * ECONOMY.moneyPerCity + (capOwned ? ECONOMY.moneyCapital : 0)) * n.incomeMult;
-      n.manpowerRate = (n.tiles * ECONOMY.manpowerPerTile + n.cities * ECONOMY.manpowerPerCity + (capOwned ? ECONOMY.manpowerCapital : 0)) * n.incomeMult;
+      const ox = this.overextend(n);
+      n.moneyRate = (n.tiles * ECONOMY.moneyPerTile * ox + n.cities * ECONOMY.moneyPerCity + (capOwned ? ECONOMY.moneyCapital : 0)) * n.incomeMult;
+      n.manpowerRate = (n.tiles * ECONOMY.manpowerPerTile * ox + n.cities * ECONOMY.manpowerPerCity + (capOwned ? ECONOMY.manpowerCapital : 0)) * n.incomeMult;
       n.money += n.moneyRate * dt;
       n.manpower += n.manpowerRate * dt;
       // 전력 집계

@@ -109,11 +109,15 @@ export const CITY = {
 
 /** 시작 위치 보정 (보너스 1단계당) */
 export const BONUS = {
-  money: 150,
-  manpower: 20,
-  income: 0.1,
-  garrison: 0.3,
+  divisions: 3,
+  money: 200,
+  manpower: 25,
+  income: 0.15,
+  garrison: 0.4,
 };
+
+/** 큰 나라 수입 감소: 영토 비율이 start를 넘으면 영토 수입이 줄어든다 (최저 floor배) */
+export const OVEREXTEND = { start: 0.2, slope: 1.5, floor: 0.5 };
 
 export type Difficulty = 'easy' | 'normal' | 'hard';
 export const DIFFICULTY: Record<Difficulty, { label: string; aiIncome: number; aiThink: number; aiGrace: number }> = {
